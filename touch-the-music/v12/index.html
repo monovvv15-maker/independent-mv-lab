@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>TOUCH THE MUSIC. V12</title><style>
+body{font:17px system-ui;line-height:1.55;max-width:600px;margin:20px auto;padding:0 16px;color:#222;background:#faf9f6}h1{font-size:25px}button,input{font:inherit;box-sizing:border-box;max-width:100%}button{padding:12px;border:1px solid #888;border-radius:10px;background:white;color:#222;cursor:pointer}button:disabled{opacity:.5}#lyrics{touch-action:none;user-select:none;-webkit-user-select:none;display:grid;gap:10px;margin:18px 0}#lyrics button{width:100%;text-align:left;min-height:85px;font-size:19px;touch-action:none}#lyrics .active{background:#e0f0e8;border:2px solid #27664d}#lyrics small{display:block;font-size:13px;color:#666}.judge{display:flex;gap:8px;margin:12px 0}.judge button{flex:1}#status{min-height:3em}#stop,#save{width:100%;margin:6px 0}li{margin:6px 0}button:focus-visible{outline:3px solid #27664d}
+
+#start,#stop,#save{width:100%;margin:8px 0}label{display:block;margin:12px 0}fieldset{border:1px solid #aaa;border-radius:10px}#clock{font-variant-numeric:tabular-nums}
+</style></head><body>
+<h1>TOUCH THE MUSIC. V12</h1><p>Already Home. — 一つの曲。触れる順番で歌の物語が変わる。</p>
+<label>① 同じ版の伴奏ファイル（Instrumental）<br><input id="inst" type="file" accept="audio/*,.wav,.mp3,.m4a"></label>
+<label>② 同じ版の歌声ファイル（Vocals）<br><input id="voc" type="file" accept="audio/*,.wav,.mp3,.m4a"></label>
+<p><small>原曲286.68秒版の分離済み2音源を使用。通常の原曲ミックスは使わないでください。ファイルは端末内で処理し送信しません。</small></p>
+<button id="start" disabled>③ 音楽空間を開始</button>
+<p id="status" role="status">2つの音源を選択してください。</p><p id="clock">伴奏：停止</p>
+<fieldset><legend>1行目の開始時刻</legend><label><input type="radio" name="variant" id="a"> A：従来</label><label><input type="radio" name="variant" id="b" checked> B：0.2秒早い（未評価）</label></fieldset>
+<p>④ 歌詞を好きな順番で触れてください。伴奏はそのまま、歌声だけが切り替わります。指を離しても歌声は行末まで再生。</p>
+<div id="lyrics" aria-label="歌詞3行">
+<button data-line="0" disabled><small>1行目</small>Before I knew your name,</button>
+<button data-line="1" disabled><small>2行目</small>Before you knew mine.</button>
+<button data-line="2" disabled><small>3行目</small>A story on a silver screen,</button>
+</div>
+<button id="stopV" disabled>歌声だけ停止</button><button id="stop" disabled>すべて停止</button>
+<p>⑤ 音楽として自然だった？（最後の歌声を評価）</p><div class="judge"><button id="yes" disabled>自然</button><button id="no" disabled>違和感あり</button></div><button id="save" disabled>試験結果JSONを保存</button>
+<p><small>V12は任意順・即時再生の比較実験です。和音・拍・テンポ補正はまだ行いません。点字実物も未検証です。</small></p>
+<script>
+"use strict";
+const bounds=[[7.874,9.311],[12.958,14.432],[19.61,22.129]];
+const $=id=>document.getElementById(id),surface=$("lyrics"),buttons=[...surface.querySelectorAll("button")];
+let ctx,master,limiter,backGain,voiceGain,backBuffer,voiceBuffer,back=null,voice=null,backAt=0,active=null,lastLine=null,ready=false,loading=false,gen=0,raf=0,pointer=null,entered=null,events=[],ratings=[],sourceInfo=null,base=performance.now();
+const status=s=>$("status").textContent=s;
+const now=()=>ctx?ctx.currentTime:0;
+function log(action,extra={}){events.push({t_ms:performance.now()-base,action,context_s:now(),backing_s:back&&backBuffer?(now()-backAt)%backBuffer.duration:null,...extra});$("save").disabled=false;}
+function highlight(){buttons.forEach((b,i)=>b.classList.toggle("active",i===active));}
+function controls(){const has=$("inst").files.length&&$("voc").files.length;$("start").disabled=loading||!!back||!has;$("inst").disabled=$("voc").disabled=loading||!!back;buttons.forEach(b=>b.disabled=!back||!ready);$("stop").disabled=!back&&!loading;$("stopV").disabled=!voice;$("yes").disabled=$("no").disabled=lastLine===null||!!voice;$("save").disabled=!events.length;}
+function cutVoice(reason){const v=voice;if(!v)return;voice=null;active=null;const t=now();try{v.g.gain.cancelScheduledValues(t);v.g.gain.setValueAtTime(v.g.gain.value,t);v.g.gain.linearRampToValueAtTime(0,t+.012);v.s.stop(t+.013);}catch(e){}log("VOICE_STOP",{line:v.i+1,reason});highlight();controls();}
+function playLine(i,source){if(!back||!ready||!Number.isInteger(i)||i<0||i>=bounds.length)return;cutVoice("switch");const a=i===0&&$("a").checked?8.074:bounds[i][0],z=bounds[i][1],duration=z-a,t=now()+.025;const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=voiceBuffer;s.connect(g);g.connect(voiceGain);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(1,t+.008);g.gain.setValueAtTime(1,t+duration-.012);g.gain.linearRampToValueAtTime(0,t+duration);const v={s,g,i};voice=v;active=lastLine=i;highlight();controls();s.onended=()=>{s.disconnect();g.disconnect();if(voice!==v)return;voice=null;active=null;log("VOICE_COMPLETE",{line:i+1});highlight();controls();status("伴奏は継続中。歌声の自然さを評価できます。");};try{s.start(t,a,duration);log("VOICE_PLAY",{line:i+1,start_s:a,end_s:z,scheduled_s:t,source});status((i+1)+"行目の歌声を再生中");}catch(e){cutVoice("error");log("ERROR",{message:e.message});status("再生エラー："+e.message);}}
+function lineAt(x,y){const b=document.elementFromPoint(x,y)?.closest("button[data-line]");return b&&surface.contains(b)?Number(b.dataset.line):null;}
+surface.addEventListener("pointerdown",e=>{if(!back||!ready||pointer!==null||!e.isPrimary)return;const i=lineAt(e.clientX,e.clientY);if(i===null)return;pointer=e.pointerId;entered=i;surface.setPointerCapture(e.pointerId);playLine(i,"touch_start");});
+surface.addEventListener("pointermove",e=>{if(e.pointerId!==pointer)return;const i=lineAt(e.clientX,e.clientY);if(i===null||i===entered)return;entered=i;playLine(i,"touch_slide");});
+function cancelPointer(){pointer=null;entered=null;}
+surface.addEventListener("pointerup",e=>{if(e.pointerId===pointer)cancelPointer();});
+surface.addEventListener("pointercancel",cancelPointer);surface.addEventListener("lostpointercapture",cancelPointer);
+buttons.forEach((b,i)=>b.addEventListener("click",e=>{if(e.detail===0)playLine(i,"keyboard_or_accessibility");}));
+function stopAll(reason){++gen;loading=false;ready=false;cutVoice(reason);if(back){const b=back;back=null;try{b.stop();b.disconnect();}catch(e){}log("BACK_STOP",{reason});}cancelAnimationFrame(raf);cancelPointer();if(ctx){const c=ctx;ctx=null;c.close().catch(()=>{});}backBuffer=voiceBuffer=null;$("clock").textContent="伴奏：停止";controls();}
+function clock(){if(!back)return;$("clock").textContent="伴奏： "+((now()-backAt)%backBuffer.duration).toFixed(1)+" 秒（連続再生）";raf=requestAnimationFrame(clock);}
+async function decode(f,c){return await c.decodeAudioData(await f.arrayBuffer());}
+$("start").onclick=async()=>{const fi=$("inst").files[0],fv=$("voc").files[0];if(!fi||!fv||loading||back)return;const id=++gen;loading=true;events=[];ratings=[];lastLine=null;sourceInfo=null;base=performance.now();controls();try{if(fi.name===fv.name&&fi.size===fv.size)throw Error("同じファイルの重複選択です");const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw Error("Web Audio非対応");const c=new AC();ctx=c;await c.resume();if(id!==gen)return;status("歌声読込中");let vb=await decode(fv,c);if(id!==gen)return;if(vb.duration<22.129)throw Error("歌声音源が短すぎます");const vocalDuration=vb.duration,n=Math.min(vb.length,Math.ceil(23*vb.sampleRate));voiceBuffer=c.createBuffer(vb.numberOfChannels,n,vb.sampleRate);for(let ch=0;ch<vb.numberOfChannels;ch++)voiceBuffer.copyToChannel(vb.getChannelData(ch).subarray(0,n),ch);vb=null;status("伴奏読込中");const ib=await decode(fi,c);if(id!==gen)return;if(ib.duration<22.129||Math.abs(ib.duration-vocalDuration)>1||Math.abs(vocalDuration-286.68)>1)throw Error("音源の長さが286.68秒版の分離ペアと一致しません");backBuffer=ib;sourceInfo={instrumental_duration_s:ib.duration,vocal_duration_s:vocalDuration,sample_rate:c.sampleRate,alignment:"duration_checked_not_hash_verified"};master=c.createGain();master.gain.value=.85;limiter=c.createDynamicsCompressor();limiter.threshold.value=-3;limiter.knee.value=6;limiter.ratio.value=12;master.connect(limiter);limiter.connect(c.destination);backGain=c.createGain();backGain.gain.value=.65;backGain.connect(master);voiceGain=c.createGain();voiceGain.gain.value=.8;voiceGain.connect(master);back=c.createBufferSource();back.buffer=ib;back.loop=true;back.connect(backGain);backAt=c.currentTime+.05;back.start(backAt);ready=true;loading=false;log("BACK_START",{scheduled_s:backAt});controls();status("音楽空間開始。歌詞に触れてください。");clock();}catch(e){if(id===gen){stopAll("error");log("ERROR",{message:e.message});status("開始できません："+e.message);}}};
+$("stopV").onclick=()=>cutVoice("manual");$("stop").onclick=()=>{stopAll("manual");status("停止しました。");};
+$("inst").onchange=$("voc").onchange=()=>{lastLine=null;controls();};
+function rate(match){if(lastLine===null||voice)return;const r={line:lastLine+1,natural:match,variant:$("a").checked?"A":"B"};ratings.push(r);log("JUDGE",r);status("評価を記録しました。");}
+$("yes").onclick=()=>rate(true);$("no").onclick=()=>rate(false);
+$("save").onclick=()=>{const data={version:"V12",capture:"SCREEN_TOUCH_STEM_MIX",sourceInfo,bounds,first_line_original_start_s:8.074,ratings,events,physical_braille_calibrated:false,harmony_alignment:"NOT_IMPLEMENTED"};const u=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));const a=document.createElement("a");a.href=u;a.download="TOUCH_V12.json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);};
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAll("hidden");});window.addEventListener("pagehide",()=>stopAll("pagehide"));controls();
+</script></body></html>
