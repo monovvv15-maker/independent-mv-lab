@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>TOUCH THE MUSIC. V11</title>
+<style>
+body{font:17px system-ui;line-height:1.55;max-width:600px;margin:20px auto;padding:0 16px;color:#222;background:#faf9f6}h1{font-size:25px}button,input{font:inherit;box-sizing:border-box;max-width:100%}button{padding:12px;border:1px solid #888;border-radius:10px;background:white;color:#222;cursor:pointer}button:disabled{opacity:.5}#lyrics{touch-action:none;user-select:none;-webkit-user-select:none;display:grid;gap:10px;margin:18px 0}#lyrics button{width:100%;text-align:left;min-height:85px;font-size:19px;touch-action:none}#lyrics .active{background:#e0f0e8;border:2px solid #27664d}#lyrics small{display:block;font-size:13px;color:#666}.judge{display:flex;gap:8px;margin:12px 0}.judge button{flex:1}#status{min-height:3em}#stop,#save{width:100%;margin:6px 0}li{margin:6px 0}button:focus-visible{outline:3px solid #27664d}
+</style></head><body>
+<h1>TOUCH THE MUSIC. V11</h1><p>Already Home. — 歌詞に触れると、その行の歌声が流れます。</p>
+<label>① 原音源を選択（MP3 / WAV）<br><input id="file" type="file" accept="audio/*,.mp3,.wav,.m4a"></label>
+<p id="status" role="status" aria-live="polite">音源を選んでください。</p>
+<p>② 最初は1行ずつタップ。音が出た後は、行をまたいで指を滑らせても切り替わります。</p>
+<fieldset><legend>1行目の比較</legend><label><input type="radio" name="variant" id="a" value="original"> A：従来（8.074秒）</label><br><label><input type="radio" name="variant" id="b" value="early" checked> B：0.2秒早い（7.874秒）</label></fieldset>
+<div id="lyrics" aria-label="歌詞3行">
+<button data-line="0" disabled><small>1行目</small>Before I knew your name,</button>
+<button data-line="1" disabled><small>2行目</small>Before you knew mine.</button>
+<button data-line="2" disabled><small>3行目</small>A story on a silver screen,</button>
+</div>
+<p>指を離しても、その行の歌声が終わるまで再生。別の行に触れると切り替わります。</p>
+<button id="stop" disabled>停止</button>
+<p>③ 聞こえた歌詞は表示と一致した？</p><div class="judge"><button id="yes" disabled>一致した</button><button id="no" disabled>違った</button></div>
+<ol id="results"><li>1行目：未評価</li><li>2行目：未評価</li><li>3行目：未評価</li></ol>
+<button id="save" disabled>試験結果JSONを保存</button>
+<p><small>音源は端末内のみ。カメラ・マイク・手書き・印刷不要。1行目だけ開始時刻を比較。2・3行目と終了時刻はV10のまま。実物点字の試験ではありません。</small></p>
+<audio id="audio" preload="auto" playsinline></audio>
+<script>
+"use strict";
+const bounds=[[7.874,9.311],[12.958,14.432],[19.61,22.129]];
+const $=id=>document.getElementById(id),audio=$("audio"),surface=$("lyrics"),buttons=[...surface.querySelectorAll("button")];
+let url=null,ready=false,primed=false,active=null,lastLine=null,serial=0,raf=0,pointer=null,entered=null,playedDuringGesture=false,events=[],judgments=[null,null,null],completed=new Set(),base=performance.now();
+const status=s=>$("status").textContent=s;
+function log(action,extra={}){events.push({t_ms:performance.now()-base,action,...extra});$("save").disabled=false;}
+function highlight(){buttons.forEach((b,i)=>b.classList.toggle("active",i===active));}
+function controls(){buttons.forEach(b=>b.disabled=!ready);$("stop").disabled=active===null;$("yes").disabled=$("no").disabled=lastLine===null||!completed.has(lastLine);$("save").disabled=!events.length;}
+function stop(reason){++serial;cancelAnimationFrame(raf);audio.pause();if(active!==null)log("STOP",{line:active+1,reason,media_s:audio.currentTime});active=null;highlight();controls();}
+function monitor(token){if(token!==serial||active===null)return;const i=active;if(audio.currentTime>=bounds[i][1]||audio.ended){completed.add(i);log("COMPLETE",{line:i+1,media_s:audio.currentTime});stop("phrase_end");status((i+1)+"行目：再生終了。歌詞が一致したか選んでね。");return;}raf=requestAnimationFrame(()=>monitor(token));}
+function playLine(i,source){if(!ready||!Number.isInteger(i)||i<0||i>=bounds.length)return;stop("switch");const token=++serial;active=i;lastLine=i;completed.delete(i);highlight();controls();const [a,z]=bounds[i];log("PLAY",{line:i+1,start_s:a,end_s:z,source});status((i+1)+"行目を再生中");try{audio.currentTime=a;audio.play().then(()=>{if(token!==serial)return;primed=true;log("PLAY_RESOLVED",{line:i+1,media_s:audio.currentTime});monitor(token);}).catch(e=>{if(token===serial){log("ERROR",{line:i+1,message:e.message});stop("error");status("音が出なかった場合は、歌詞をもう一度タップしてください。");}});}catch(e){log("ERROR",{message:e.message});stop("error");status("再生できません："+e.message);}}
+function lineAt(x,y){const b=document.elementFromPoint(x,y)?.closest("button[data-line]");return b&&surface.contains(b)?Number(b.dataset.line):null;}
+surface.addEventListener("pointerdown",e=>{if(!ready||pointer!==null||!e.isPrimary)return;const i=lineAt(e.clientX,e.clientY);if(i===null)return;pointer=e.pointerId;entered=i;playedDuringGesture=primed;surface.setPointerCapture(e.pointerId);if(primed)playLine(i,"touch_start");});
+surface.addEventListener("pointermove",e=>{if(e.pointerId!==pointer)return;const i=lineAt(e.clientX,e.clientY);if(i===null||i===entered)return;entered=i;if(primed){playedDuringGesture=true;playLine(i,"touch_slide");}});
+surface.addEventListener("pointerup",e=>{if(e.pointerId!==pointer)return;const i=lineAt(e.clientX,e.clientY);if(!playedDuringGesture&&i!==null)playLine(i,"first_tap");pointer=null;entered=null;});
+function cancelPointer(){pointer=null;entered=null;playedDuringGesture=false;}
+surface.addEventListener("pointercancel",cancelPointer);surface.addEventListener("lostpointercapture",cancelPointer);
+buttons.forEach((b,i)=>b.addEventListener("click",e=>{if(e.detail===0)playLine(i,"keyboard_or_accessibility");}));
+$("file").onchange=()=>{stop("source_change");ready=primed=false;lastLine=null;cancelPointer();events=[];completed.clear();judgments=[null,null,null];comparison.original=comparison.early=null;base=performance.now();renderResults();audio.removeAttribute("src");if(url)URL.revokeObjectURL(url);url=null;controls();const f=$("file").files[0];if(!f){audio.load();status("音源を選んでください。");return;}url=URL.createObjectURL(f);audio.src=url;audio.load();status("音源読込中");};
+audio.onloadedmetadata=()=>{ready=Number.isFinite(audio.duration)&&audio.duration>=bounds[2][1];controls();status(!ready?"音源が短すぎます。":Math.abs(audio.duration-286.68)>1?"長さがV09の音源と異なります。曲の版を確認してください。":"準備完了。1行目をタップしてね。");};
+audio.onerror=()=>{ready=false;stop("media_error");log("ERROR",{message:"media decode error"});controls();status("音源を再生できません。MP3またはWAVを選んでください。");};
+audio.ontimeupdate=()=>{if(active!==null&&audio.currentTime>=bounds[active][1]){cancelAnimationFrame(raf);monitor(serial);}};
+$("stop").onclick=()=>{stop("manual");status("停止しました。");};
+function renderResults(){[...$("results").children].forEach((li,i)=>li.textContent=(i+1)+"行目："+(judgments[i]===true?"一致":judgments[i]===false?"不一致":"未評価"));}
+const comparison={original:null,early:null};
+function changeVariant(){stop("variant_change");bounds[0][0]=$("a").checked?8.074:7.874;completed.delete(0);judgments[0]=comparison[$("a").checked?"original":"early"];renderResults();controls();log("VARIANT",{variant:$("a").checked?"original":"early",start_s:bounds[0][0]});status("1行目をタップして冒頭のBを比較してください。");}
+$("a").onchange=$("b").onchange=changeVariant;
+function judge(value){if(lastLine===null||!completed.has(lastLine))return;judgments[lastLine]=value;if(lastLine===0)comparison[$("a").checked?"original":"early"]=value;log("JUDGE",{line:lastLine+1,match:value,variant:lastLine===0?($("a").checked?"original":"early"):null});renderResults();status(judgments.every(v=>v===true)?"3行すべて一致！":(lastLine+1)+"行目の評価を記録しました。");}
+$("yes").onclick=()=>judge(true);$("no").onclick=()=>judge(false);
+$("save").onclick=()=>{const data={version:"V11",capture:"SCREEN_TOUCH",timing_source:"V10 + first-line 200ms lead-in",duration_s:audio.duration,bounds,judgments,comparison,events,physical_braille_calibrated:false};const u=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));const a=document.createElement("a");a.href=u;a.download="TOUCH_V11.json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);};
+document.addEventListener("visibilitychange",()=>{if(document.hidden){cancelPointer();stop("hidden");}});window.addEventListener("pagehide",()=>stop("pagehide"));
+controls();
+</script></body></html>
