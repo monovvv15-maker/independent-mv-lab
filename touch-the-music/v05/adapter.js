@@ -19,7 +19,7 @@ export function validateRegions(regions) {
   if(!Array.isArray(regions)||!regions.length) throw Error('no regions');
   const sorted=[...regions].sort((a,b)=>a.x0-b.x0);
   for(let i=0;i<sorted.length;i++) {
-    const r=regions[i];
+    const r=sorted[i];
     if(!r.id||![r.x0,r.x1,r.y0,r.y1,r.start_s,r.end_s].every(Number.isFinite)||r.x0<0||r.x1>1||r.y0<0||r.y1>1||r.x0>=r.x1||r.y0>=r.y1||r.start_s<0||r.end_s<=r.start_s|| (i&&sorted[i-1].x1>r.x0)) throw Error('invalid or overlapping region');
   }
   return sorted;
