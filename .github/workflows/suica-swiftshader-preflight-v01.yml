@@ -1,0 +1,100 @@
+name: SUICA SwiftShader non-render preflight V01
+on:
+  push:
+    branches: [ops/suica-swiftshader-preflight-v01-20261211]
+    paths: [.github/workflows/suica-swiftshader-preflight-v01.yml]
+permissions: {}
+concurrency:
+  group: suica-swiftshader-preflight-v01
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Existing public V13 non-video check, one browser launch, no materials
+        shell: bash
+        run: |
+          set -eu
+          google-chrome --version
+          chromedriver --version
+          timeout 135s python3 -u - <<'PY'
+          import hashlib, json, os, subprocess, tempfile, time
+          from urllib.request import urlopen, Request
+          URL = 'https://monovvv15-maker.github.io/independent-mv-lab/v13/'
+          EXPECT = '0c0b9f5b80edcc21a2702d4b18f0e68a5f279df6'
+          with urlopen(URL, timeout=15) as response:
+              assert response.geturl() == URL, 'Unexpected redirect'
+              raw = response.read(200000)
+          sha = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\x00' + raw).hexdigest()
+          print('PUBLIC_PAGE_BLOB', sha)
+          assert sha == EXPECT, 'Public page differs from reviewed version; stop'
+          base = 'http://127.0.0.1:9515'
+          def wd(method, path, data=None, timeout=15):
+              payload = None if data is None else json.dumps(data).encode()
+              req = Request(base+path, data=payload, method=method, headers={'Content-Type':'application/json'})
+              with urlopen(req, timeout=timeout) as res:
+                  return json.load(res)['value']
+          sid = None
+          with tempfile.TemporaryDirectory(prefix='suica-preflight-') as profile:
+              driver = subprocess.Popen(['chromedriver','--port=9515','--allowed-ips=127.0.0.1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              try:
+                  for _ in range(30):
+                      try:
+                          if wd('GET','/status')['ready']: break
+                      except OSError: pass
+                      time.sleep(.2)
+                  else: raise RuntimeError('ChromeDriver unavailable')
+                  args=['--headless=new','--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader','--use-angle=swiftshader','--enable-unsafe-swiftshader','--no-first-run','--no-default-browser-check','--disable-background-networking','--user-data-dir='+profile]
+                  result=wd('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','pageLoadStrategy':'eager','goog:chromeOptions':{'args':args,'excludeSwitches':['no-sandbox']},'goog:loggingPrefs':{'browser':'ALL'}}}},timeout=25)
+                  sid='/session/'+result['sessionId']
+                  wd('POST',sid+'/timeouts',{'script':25000,'pageLoad':25000,'implicit':0})
+                  wd('POST',sid+'/url',{'url':URL},timeout=30)
+                  def js(code, args=None, async_=False, timeout=15):
+                      return wd('POST',sid+('/execute/async' if async_ else '/execute/sync'),{'script':code,'args':args or []},timeout)
+                  assert wd('GET',sid+'/url') == URL, 'Unexpected browser origin'
+                  adapter=js("""
+                  const done=arguments[arguments.length-1];
+                  (async()=>{const a=await navigator.gpu?.requestAdapter();
+                  if(!a)return {adapter:false,device:false};
+                  const i=a.info||{};const d=await a.requestDevice();
+                  const result={adapter:true,device:!!d,vendor:i.vendor,architecture:i.architecture,device_name:i.device,description:i.description,isFallbackAdapter:i.isFallbackAdapter??a.isFallbackAdapter??null};
+                  d.destroy();return result;})().then(done,e=>done({error:String(e)}));
+                  """,async_=True,timeout=30)
+                  print('ADAPTER_JSON',json.dumps(adapter,ensure_ascii=True))
+                  assert js("return document.querySelector('#check')?.textContent.trim()==='非動画プリフライト' && [...document.querySelectorAll('input[type=file]')].every(x=>x.files.length===0)"), 'Unexpected check UI or input'
+                  eid=wd('POST',sid+'/element',{'using':'css selector','value':'#check'})['element-6066-11e4-a52e-4f735466cecf']
+                  wd('POST',sid+'/element/'+eid+'/click',{})
+                  report=None
+                  until=time.monotonic()+65
+                  while time.monotonic()<until:
+                      candidate=js("return {report:document.querySelector('#report').value,disabled:document.querySelector('#check').disabled}")
+                      if not candidate['disabled']:
+                          try: r=json.loads(candidate['report'])
+                          except ValueError: r={}
+                          if r.get('scope')=='NON_VIDEO_PREFLIGHT':
+                              report=r; break
+                      time.sleep(.5)
+                  print('PREFLIGHT_JSON',json.dumps(report,ensure_ascii=True))
+                  try:
+                      for entry in wd('POST',sid+'/log',{'type':'browser'}):
+                          print('BROWSER_LOG',entry.get('level'),str(entry.get('message',''))[:1200])
+                  except Exception as e: print('CONSOLE_UNAVAILABLE',str(e))
+                  assert report is not None,'No final preflight report'
+                  assert all(report.get(k) is False for k in ('video_generated','image_rendered','checkpoint_written')), 'Non-media protection not confirmed'
+                  assert report.get('audio',{}).get('status')=='FILE_SELECTION_PENDING','Unexpected audio input'
+                  assert adapter.get('adapter') is True and adapter.get('device') is True,'Adapter/device not acquired'
+                  assert 'swiftshader' in json.dumps(adapter).lower() or adapter.get('isFallbackAdapter') is True, 'Software adapter identity not verified'
+                  assert report.get('dependencies',{}).get('mediabunny') is True,'Mediabunny not connected'
+                  assert report.get('gpu',{}).get('device_init') is True and report['gpu'].get('rendered') is False,'Existing Three WebGPU init not verified'
+                  assert report.get('status')=='PREFLIGHT_PARTIAL_INPUT_OR_STORAGE','Unexpected preflight outcome'
+                  print('SUICA_SWIFTSHADER_NONMEDIA_PASS')
+              finally:
+                  if sid:
+                      try: wd('DELETE',sid,timeout=5)
+                      except Exception: pass
+                  driver.terminate()
+                  try: driver.wait(timeout=3)
+                  except subprocess.TimeoutExpired: driver.kill()
+          PY
