@@ -1,0 +1,248 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; media-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>🩷♾️ 全編制作接続V02</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#332633;background:#fff8fa}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #b96b90;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>🩷♾️ 全編制作接続V02</h1><p>残り8章・5361F。生成ロック中。V12/V17は再制作しません。</p><label>V02入力JSONを選択 <input id="input" type="file" accept=".json,application/json"></label><br><button id="go" disabled>動画生成ロック中</button><button id="stop" disabled>停止</button><button id="copy">結果をコピー</button><p id="progress">未実行</p><progress id="bar" value="0" max="5361" style="width:100%"></progress><div id="parts"></div><p id="saved"></p><p><a id="save" hidden>MP4を保存</a></p><video id="preview" hidden controls playsinline style="width:100%"></video><pre id="result"></pre><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script><script>const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+const PACK_SHA='2c0b4e30bdd298672cd6b4d87185ae791c040acff60d5c417d0664a5edda20a4';
+const must=(b,m)=>{if(!b)throw Error(m)};
+async function loadPinkArt(file,{sha256,hashBytes,guard=()=>{},decode=globalThis.createImageBitmap}={}){
+ must(typeof sha256==='function'&&typeof hashBytes==='function'&&typeof decode==='function','host input helpers required');
+ must(await sha256(file)===PACK_SHA,'Pink pack SHA mismatch');
+ const p=JSON.parse(await file.text());
+ must(p.version==='PINK_BOOK_V02'&&p.generation_allowed===false,'pack schema/lock');
+ must(Object.keys(p.assets).length===32&&Object.keys(p.scenes).length===7&&p.cues.length===31,'pack asset/cue count');
+ const images={};
+ try {for(const [name,a] of Object.entries(p.assets)){guard();const raw=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));must(raw.length===a.bytes&&await hashBytes(raw)===a.sha256,'asset SHA '+name);const im=await decode(new Blob([raw],{type:'image/png'}));images[name]=im;must(im.width===a.size[0]&&im.height===a.size[1],'asset size '+name);}
+ return {images,scenes:p.scenes,cues:p.cues,release(){Object.values(images).forEach(im=>im.close?.())}};
+ }catch(e){Object.values(images).forEach(im=>im.close?.());throw e;}
+}
+
+
+const GENERATION_ALLOWED=false;
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// V13 existing Three r180 / WebGPURenderer init pattern; scene only, no encoder.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=false;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+
+const CHAPTERS=[[1479,2138,"フェルマー・第1サビ"],[2138,2726,"数学・難問突破"],[2726,3593,"問い・量子世界"],[3593,4084,"熱力学・間奏"],[4084,4897,"高速ラップ・構造"],[4897,5307,"仮説・ポテンシャルメーン"],[5307,6089,"ラスサビ"],[6089,6840,"大好き・牛乳・終幕"]];
+const SHOTS=[[1479,"G","whole","hold"],[1513,"G","stage","pause"],[1544,"G","stage","burst"],[1577,"C","stage","rise"],[1616,"F","whole","release"],[1752,"F","stage","fly"],[1853,"B","stage","orbit"],[1980,"F","stage","arch"],[2138,"C","whole","hold"],[2183,"C","stage","sweep"],[2216,"C","stage","counter"],[2281,"C","stage","rise"],[2390,"C","whole","spark"],[2504,"G","whole","hold"],[2520,"G","stage","burst"],[2568,"C","stage","sweep"],[2638,"F","stage","release"],[2726,"G","whole","hold"],[2777,"G","stage","pause"],[2836,"D","whole","quiet"],[2930,"F","whole","quiet"],[2990,"D","whole","stream"],[3052,"D","stage","orbit"],[3124,"D","whole","cross"],[3270,"B","stage","orbit"],[3337,"D","whole","split"],[3464,"D","stage","tunnel"],[3528,"B","whole","quiet"],[3593,"E","whole","scatter"],[3612,"E","stage","scatter"],[3677,"E","whole","stream"],[3746,"E","stage","balance"],[3840,"E","whole","gather"],[3960,"F","stage","arch"],[4084,"C","stage","counter"],[4149,"D","whole","cross"],[4222,"F","stage","fly"],[4300,"C","stage","sweep"],[4349,"D","stage","orbit"],[4410,"F","whole","release"],[4495,"C","stage","pause"],[4545,"G","stage","burst"],[4636,"C","stage","arch"],[4760,"F","stage","counter"],[4897,"G","whole","hold"],[4919,"G","stage","pause"],[4967,"D","whole","quiet"],[5094,"E","whole","stream"],[5163,"E","stage","gather"],[5201,"G","stage","gather"],[5223,"G","stage","burst"],[5235,"F","stage","release"],[5238,"F","stage","release"],[5307,"F","whole","release"],[5441,"B","stage","orbit"],[5570,"C","stage","arch"],[5711,"D","whole","cross"],[5845,"E","stage","scatter"],[5960,"F","stage","fly"],[6089,"F","whole","quiet"],[6200,"F","stage","arch"],[6328,"F","whole","quiet"],[6379,"A","whole","hold"],[6422,"A","whole","milk"],[6515,"A","whole","milkhold"],[6585,"A","whole","return"],[6757,"A","whole","hold"]];
+function fullPose(f){
+ const ease=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)};
+ let i=SHOTS.length-1;while(SHOTS[i][0]>f)i--;
+ const [start,key,mode,gesture]=SHOTS[i],end=SHOTS[i+1]?.[0]??6840;
+ const u=(f-start)/Math.max(1,end-start-1),e=ease(u),w=Math.sin(Math.PI*u),t=(f-1479)/30;
+ let x=0,y=0,rx=0,ry=0,rz=0,scale=1,alpha=1,light=1.1,zoom=1,cx=0,cy=0,spread=1.0,motion=.6,motes=.72;
+ switch(gesture){
+ case "hold":motes=0;motion=0;light=.8;break;
+ case "pause":motes=.24;motion=.15;scale=.88;light=.8;break;
+ case "burst":scale=1.02+.16*Math.sin(Math.PI*Math.min(1,u*2));rz=.10*Math.sin(Math.PI*u);light=2.0;spread=1.5;motion=1.4;break;
+ case "rise":rx=1.12*(1-e);y=-.8*(1-e);scale=.85+.22*e;light=.9+e;break;
+ case "release":scale=1.08+.12*w;rx=.22*(1-e);ry=.38*Math.sin(2*Math.PI*u);spread=1.25+.65*e;light=1.4+.6*w;motion=1.3;break;
+ case "fly":x=-2.2+4.4*e;y=.7*w;ry=.7*Math.sin(2*Math.PI*u);rz=.28*w;scale=.92;spread=1.4;motion=1.3;break;
+ case "arch":x=1.1*Math.sin(2*Math.PI*u);y=.9*w;ry=.62*Math.sin(2*Math.PI*u);rz=.16*w;scale=1.08;spread=1.2;break;
+ case "orbit":x=.8*Math.sin(2*Math.PI*u);ry=.65*Math.sin(2*Math.PI*u);rx=.28*w;rz=.2*Math.sin(2*Math.PI*u);spread=1.28;motion=1.2;break;
+ case "sweep":x=-1.35+2.7*e;ry=.5*Math.sin(2*Math.PI*u);rz=.18*w;motion=1.1;break;
+ case "counter":x=1.35-2.7*e;rx=.4*w;rz=-.18*w;motion=1.1;break;
+ case "spark":motion=.8;spread=1.25;light=1.4;break;
+ case "quiet":motion=.10;motes=.22;light=.95;scale=1.02;break;
+ case "stream":motion=1.15;spread=1.35;light=1.1+.2*w;break;
+ case "cross":motion=1.45;spread=1.45;light=1.5;break;
+ case "split":motion=.9;spread=.8+e*.9;break;
+ case "tunnel":motion=1.6;spread=1.7-.9*e;light=1.6;break;
+ case "scatter":spread=.7+e*1.45;motion=1.25;light=1.2+.7*e;break;
+ case "balance":spread=1.75-.85*e;motion=.55;light=1.2;break;
+ case "gather":spread=1.55-.9*e;motion=1.05;scale=.96;light=.8+.6*e;break;
+ case "milk":zoom=1+.82*e;cx=3.55*e;cy=-1.84*e;motes=0;break;
+ case "milkhold":zoom=1.82;cx=3.55;cy=-1.84;motes=0;break;
+ case "return":zoom=1.82-.82*e;cx=3.55*(1-e);cy=-1.84*(1-e);motes=0;break;
+ }
+ if(key==="A")motes=0;
+ // Center the milk without exposing any pixels outside the full room plate.
+ cx=Math.max(-8.36*(1-1/zoom),Math.min(8.36*(1-1/zoom),cx));cy=Math.max(-4.705*(1-1/zoom),Math.min(4.705*(1-1/zoom),cy));
+ const main={x,y,z:.9,rx,ry,rz,scale,alpha};
+ const particles=Array.from({length:10},(_,j)=>{
+  const a=2*Math.PI*j/10,ang=a+motion*(u*2.2+.14*Math.sin(t*.5+j)),sign=j%2?1:-1;
+  let px=x+Math.cos(ang)*3.0*spread,py=y+Math.sin(ang)*1.9*spread+.3;
+  if(gesture==="cross"||gesture==="stream"){px=sign*(5.8-11.6*u)+.35*Math.sin(a);py=(j%5-2)*.75+.25*Math.sin(ang);}
+  if(gesture==="scatter"||gesture==="split"){px=Math.cos(a)*3.1*spread;py=Math.sin(a)*1.6*spread+.1;}
+  px=Math.max(-7.3,Math.min(7.3,px));py=Math.max(-3.25,Math.min(3.85,py));
+  return {x:px,y:py,z:.2+.13*(j%4),ry:.35*Math.sin(ang),scale:.75+.22*(j%4),alpha:motes*(.72+.18*Math.sin(ang))};
+ });
+ return {i,key,mode,gesture,u,main,particles,light,zoom,cx,cy};
+}
+
+function buildFull(T,art){
+ const scene=new T.Scene();scene.background=new T.Color(0xffeee6);
+ const camera=new T.OrthographicCamera(-8.36,8.36,4.705,-4.705,.1,100);camera.position.set(0,0,15);camera.lookAt(0,0,0);
+ const textures=new Map(),materials=[],geometries=[],geometry=new T.PlaneGeometry(16.72,9.41);geometries.push(geometry);
+ const uv=geometry.attributes.uv;for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));
+ const tex=n=>{must(art.images[n],"missing asset "+n);if(!textures.has(n)){const t=new T.Texture(art.images[n]);t.flipY=false;t.colorSpace=T.SRGBColorSpace;t.needsUpdate=true;textures.set(n,t)}return textures.get(n)};
+ function plate(n,parent,z,order,lit=false,alpha=true){const o={map:tex(n),side:T.DoubleSide,transparent:alpha,depthWrite:!alpha,alphaTest:alpha?.025:0};const m=lit?new T.MeshStandardMaterial({...o,roughness:.9,metalness:0}):new T.MeshBasicMaterial(o);materials.push(m);const mesh=new T.Mesh(geometry,m);mesh.position.z=z;mesh.renderOrder=order;mesh.castShadow=false;mesh.receiveShadow=false;parent.add(mesh);return mesh;}
+ const base=plate("book/PAPER_BACKGROUND.png",scene,-.65,0,false,false);
+ const boxes={B:[659,237,1114,717],C:[466,344,1228,615],D:[997,7,1060,68],E:[237,329,337,425],F:[519,322,1190,561],G:[286,46,1363,693]};
+ const crop={B:[645,1125],C:[450,1240],D:[700,1070],E:[225,350],F:[505,1205],G:[275,1375]};
+ const worlds={};
+ function center(mesh,box,w){mesh.position.set((w/2-(box[0]+box[2])/2)*16.72/w,((box[1]+box[3])/2-470.5)/100,0);}
+ function shadowFor(n,parent,order){const g=new T.Group();parent.add(g);const m=new T.MeshBasicMaterial({map:tex(n),color:0x654354,transparent:true,depthWrite:false,side:T.DoubleSide,alphaTest:.025,opacity:0});materials.push(m);const mesh=new T.Mesh(geometry,m);mesh.renderOrder=order;g.add(mesh);return {g,mesh};}
+ function setShadow(sh,src,alpha){sh.g.visible=src.visible&&alpha>0;sh.g.position.set(src.position.x+.12,src.position.y-.18,-.59);sh.g.rotation.copy(src.rotation);sh.g.scale.copy(src.scale);sh.mesh.material.opacity=alpha*.20;}
+ function scenicCrop(n,parent,x0,x1,w,side,order){const g=new T.PlaneGeometry((x1-x0)*16.72/w,7.40,24,24);geometries.push(g);const uv=g.attributes.uv,colors=[];const ease=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)};
+  for(let i=0;i<uv.count;i++){const u=uv.getX(i),v=1-uv.getY(i);uv.setXY(i,(x0+u*(x1-x0))/w,v*740/941);const a=ease((side<0?1-u:u)/.36)*ease((1-v)/.22)*ease(v/.10);colors.push(1,1,1,a)}
+  g.setAttribute("color",new T.Float32BufferAttribute(colors,4));const m=new T.MeshBasicMaterial({map:tex(n),transparent:true,depthWrite:false,vertexColors:true,side:T.DoubleSide,alphaTest:.005,opacity:.96});materials.push(m);const mesh=new T.Mesh(g,m);mesh.renderOrder=order;mesh.position.set(((x0+x1)/2-w/2)*16.72/w,1.005,-.43);parent.add(mesh);return mesh;}
+ for(const k of "ABCDEFG"){
+  const layers=art.scenes[k].layers,w=art.images[layers[0]].width;
+  const whole=new T.Group(),stage=new T.Group();scene.add(whole,stage);
+  const originals=layers.map((n,i)=>plate(n,whole,-.40+i*.012,10+i));
+  const world={whole,stage,originals};worlds[k]=world;
+  if(k==="A")continue;
+  const [l,r]=crop[k];const left=scenicCrop(layers[0],stage,0,l,w,-1,2),right=scenicCrop(layers[0],stage,r,w,w,1,3);
+  const book=plate(layers[3],stage,.65,70);
+  const main=new T.Group();stage.add(main);const motif=plate(layers[2],main,0,40,true);center(motif,boxes[k],w);
+  const shadow=shadowFor(layers[2],stage,20);shadow.mesh.position.copy(motif.position);
+  Object.assign(world,{main,motif,shadow,left,right,book});
+ }
+ // Only the two existing isolated decorative particle textures are instanced.
+ const motes=Array.from({length:10},(_,i)=>{const k=i%2?"D":"E",n=art.scenes[k].layers[2],g=new T.Group();scene.add(g);const m=plate(n,g,0,45+i,true);center(m,boxes[k],art.images[n].width);return {g,m}});
+ const hemi=new T.HemisphereLight(0xffffff,0xffd8df,1.35);scene.add(hemi);
+ const key=new T.DirectionalLight(0xfff2df,1.8);key.position.set(-4,6,9);key.castShadow=false;scene.add(key,key.target);
+ const glow=new T.PointLight(0xffbadf,1,14,2);glow.position.set(0,1,3);scene.add(glow);
+ function apply(f){const p=fullPose(f);
+  for(const [k,o] of Object.entries(worlds)){o.whole.visible=k===p.key&&p.mode==="whole";o.stage.visible=k===p.key&&p.mode==="stage";}
+  const o=worlds[p.key];if(p.mode==="stage"){
+   const a=p.main;o.main.visible=true;o.main.position.set(a.x,a.y,a.z);o.main.rotation.set(a.rx,a.ry,a.rz);o.main.scale.setScalar(a.scale);o.motif.material.opacity=a.alpha;
+   setShadow(o.shadow,o.main,a.alpha);o.left.rotation.y=.05*Math.sin(p.u*Math.PI);o.right.rotation.y=-.05*Math.sin(p.u*Math.PI);
+  }
+  motes.forEach(({g,m},i)=>{const a=p.particles[i];g.visible=a.alpha>0;g.position.set(a.x,a.y,a.z);g.rotation.y=a.ry;g.scale.setScalar(a.scale);m.material.opacity=a.alpha;});
+  camera.zoom=p.zoom;camera.position.set(p.cx,p.cy,15);camera.lookAt(p.cx,p.cy,0);camera.updateProjectionMatrix();
+  glow.position.set(p.main.x,p.main.y+2,3);glow.intensity=p.light;scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);return p;
+ }
+ function dispose(){geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());textures.forEach(t=>t.dispose());scene.clear();}
+ return {scene,camera,apply,dispose,counts:{textures:textures.size,materials:materials.length,worlds:7,decorative_motes:10}};
+}
+
+const W=1280,H=720,FPS=30,MAX_BYTES=48*1024*1024,DBNAME='pink-full-v02-fixed';
+let N=0,START=0;
+const $=id=>document.getElementById(id),input=$("input"),go=$("go"),result=$("result"),stop=$("stop"),save=$("save"),preview=$("preview");
+let report={version:"FULL_V02",status:"READY",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false},active=false,cancel=false,downloadURL=null;
+function show(){result.textContent=JSON.stringify(report,null,2)}
+function guard(){must(GENERATION_ALLOWED&&!cancel,"stopped");}
+function progress(label,n){$("progress").textContent="章 "+(currentId+1)+"/8｜"+label+" "+n+"/"+N;$("bar").value=START-1479+n;}
+function waitUI(){return new Promise(r=>setTimeout(r,0))}
+let currentId=0;const RECIPE="PINK-FULL-V02-5361-V17";
+function dbOpen(){return deadline(new Promise((resolve,reject)=>{const r=indexedDB.open(DBNAME,1);r.onupgradeneeded=()=>r.result.createObjectStore("segments",{keyPath:"id"});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error("IndexedDB blocked"));}),15000,"checkpoint open");}
+async function dbOp(mode,fn){
+ const db=await dbOpen();try{return await deadline(new Promise((resolve,reject)=>{const tx=db.transaction("segments",mode);let req;try{req=fn(tx.objectStore("segments"));}catch(e){tx.abort();reject(e);return;}tx.oncomplete=()=>resolve(req.result);tx.onerror=()=>reject(tx.error||req.error);tx.onabort=()=>reject(tx.error||Error("checkpoint transaction aborted"));}),20000,"checkpoint transaction");}finally{db.close();}
+}
+const getPart=id=>dbOp("readonly",o=>o.get(id));
+const putPart=rec=>dbOp("readwrite",o=>o.add(rec));
+const keys=()=>dbOp("readonly",o=>o.getAllKeys());
+
+function recordValid(r,id){const c=CHAPTERS[id];return r?.recipe===RECIPE&&r.id===id&&r.start===c[0]&&r.count===c[1]-c[0]&&r.blob instanceof Blob&&r.blob.size===r.bytes&&r.bytes>1024&&r.bytes<=MAX_BYTES&&/^[0-9a-f]{64}$/.test(r.sha256)&&r.qa?.decoded===r.count&&r.qa?.packets===r.count;}
+async function addLink(r){const a=document.createElement("a");a.href="#";a.textContent="章"+(r.id+1)+" "+CHAPTERS[r.id][2]+" MP4保存";a.onclick=async e=>{e.preventDefault();try{const rec=await getPart(r.id);must(recordValid(rec,r.id)&&await sha256(rec.blob)===rec.sha256,"保存区間SHA不一致");const url=URL.createObjectURL(rec.blob),link=document.createElement("a");link.href=url;link.download="PINK_FULL_V02_PART_"+String(r.id+1).padStart(2,"0")+".mp4";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(e){$("saved").textContent=String(e.message||e);}};const p=document.createElement("p");p.append(a);$("parts").append(p);}
+show();
+stop.onclick=()=>{cancel=true;stop.disabled=true};
+async function runPart(id){
+ currentId=id;START=CHAPTERS[id][0];N=CHAPTERS[id][1]-START;
+ if(downloadURL){preview.pause();preview.removeAttribute("src");preview.load();URL.revokeObjectURL(downloadURL);downloadURL=null;}
+ save.hidden=true;preview.hidden=true;$("bar").value=0;
+ let art,gpu,world,rt,staging,output,finalized=false,mediaInput,deviceError=null,lost=false,uncaptured;
+ report={version:"FULL_V02",status:"RUNNING",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false,stage:"input",submitted:0,decoded:0,audio:"none",width:W,height:H,fps:FPS,global_frames:[START,START+N-1]};
+ show();
+ try{
+ guard();const file=input.files[0];must(file&&file.size===40006577,"V02 JSON required");
+ art=await loadPinkArt(file,{sha256,hashBytes,guard});report.assets=Object.keys(art.images).length;guard();
+ report.stage="gpu";show();gpu=await gpuSetup();const {T,renderer,device}=gpu;
+ device.lost.then(()=>{lost=true});uncaptured=e=>{deviceError=e.error?.message||"GPU error"};device.addEventListener("uncapturederror",uncaptured);
+ report.backend="three-r180-webgpu";report.three_revision=T.REVISION;
+ world=buildFull(T,art);report.scene=world.counts;guard();
+ report.stage="encoder";show();const m=await deadline(import("https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm"),30000,"Mediabunny");
+ const target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});
+ const vs=new m.VideoSampleSource({codec:"avc",fullCodecString:"avc1.640028",bitrate:8000000,keyFrameInterval:1,latencyMode:"quality"});
+ output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,"encoder start");
+ // Existing V13 direct GPU texture-to-buffer path. Depth enabled for V14 3D scene.
+ rt=new T.RenderTarget(W,H,{format:T.RGBAFormat,type:T.UnsignedByteType,colorSpace:T.SRGBColorSpace,depthBuffer:true,stencilBuffer:false,samples:0,generateMipmaps:false});
+ const bytes=W*H*4;must(W*4%256===0,"row alignment");
+ staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ renderer.setRenderTarget(rt);report.stage="render";
+ const rawHashes=new Set();let repeated=0,previous=null;
+ for(let j=0;j<N;j++){
+  guard();must(!lost&&!deviceError,deviceError||"GPU lost");
+  world.apply(START+j);
+  await deadline(renderer.renderAsync(world.scene,world.camera),20000,"scene render");
+  await deadline(device.queue.onSubmittedWorkDone(),20000,"GPU completion");
+  const tex=renderer.backend.get(rt.texture).texture;
+  must(tex&&["rgba8unorm","rgba8unorm-srgb"].includes(tex.format)&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"GPU target format");
+  const cmd=device.createCommandEncoder();
+  cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});device.queue.submit([cmd.finish()]);
+  try{
+   await deadline(staging.mapAsync(GPUMapMode.READ),20000,"GPU map");guard();
+   const pixels=new Uint8Array(staging.getMappedRange());must(pixels.length===bytes,"RGBA size");
+   const hash=await deadline(hashBytes(pixels),10000,"frame SHA");rawHashes.add(hash);if(hash===previous)repeated++;previous=hash;
+   const sample=new m.VideoSample(pixels,{format:"RGBA",codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});
+   try{await deadline(vs.add(sample,j===0?{keyFrame:true}:undefined),20000,"frame encode");}finally{sample.close()}
+   report.rendered=true;report.submitted=j+1;
+  }finally{if(staging.mapState==="mapped")staging.unmap()}
+  progress("描画・MP4化",j+1);if(j%10===0){show();await waitUI()}
+ }
+ must(rawHashes.size>1,"all frames identical");report.distinct_raw_frames=rawHashes.size;report.repeated_adjacent_frames=repeated;report.stage="finalize";show();
+ renderer.setRenderTarget(null);rt.dispose();rt=null;staging.destroy();staging=null;
+ await deadline(output.finalize(),45000,"MP4 finalize");finalized=true;guard();
+ must(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_BYTES,"MP4 size");
+ const blob=new Blob([target.buffer],{type:"video/mp4"});report.stage="verify";report.bytes=blob.size;report.sha256=await sha256(blob);show();
+ // Reuse V13 packet + full decoded frame checks. Record static intervals instead of applying another work's motion gate.
+ mediaInput=new m.Input({source:new m.BlobSource(blob),formats:m.ALL_FORMATS});
+ const track=await mediaInput.getPrimaryVideoTrack();must(track&&!(await mediaInput.getPrimaryAudioTrack()),"track mismatch");
+ must(await track.getCodec()==="avc"&&await track.getDisplayWidth()===W&&await track.getDisplayHeight()===H,"codec or dimensions");
+ const duration=await track.computeDuration(),first=await track.getFirstTimestamp();must(Math.abs(duration-N/FPS)<.005&&Math.abs(first)<.002,"duration / first PTS");
+ const seen=new Set();let packets=0;for await(const p of new m.EncodedPacketSink(track).packets(undefined,undefined,{verifyKeyPackets:true})){
+  guard();const n=Math.round((p.timestamp-first)*FPS);must(n>=0&&n<N&&!seen.has(n)&&Math.abs(p.timestamp-first-n/FPS)<.002&&Math.abs(p.duration-1/FPS)<.002,"packet PTS");
+  if(!packets)must(n===0&&p.type==="key","first keyframe");seen.add(n);packets++;
+ }
+ must(packets===N,"packet count");report.packets=packets;
+ const thumb=document.createElement("canvas");thumb.width=128;thumb.height=72;const ctx=thumb.getContext("2d",{willReadFrequently:true});must(ctx,"decode QA context");
+ let prev=null,minSD=Infinity,low=0;
+ for await(const f of new m.CanvasSink(track,{width:128,height:72,fit:"contain"}).canvases()){
+  guard();const n=report.decoded;must(n<N&&Math.abs(f.timestamp-first-n/FPS)<.002,"decoded PTS");
+  ctx.drawImage(f.canvas,0,0,128,72);const d=ctx.getImageData(0,0,128,72).data;let sum=0,sq=0,mad=0;
+  for(let k=0;k<d.length;k+=4){const x=(d[k]+d[k+1]+d[k+2])/3;sum+=x;sq+=x*x;if(prev)mad+=(Math.abs(d[k]-prev[k])+Math.abs(d[k+1]-prev[k+1])+Math.abs(d[k+2]-prev[k+2]))/3}
+  const count=d.length/4,mean=sum/count,sd=Math.sqrt(Math.max(0,sq/count-mean*mean));minSD=Math.min(minSD,sd);must(sd>2&&mean>5&&mean<250,"invalid decoded pixels at "+n);if(prev&&mad/count<.1)low++;prev=d;
+  report.decoded++;if(n%30===0){progress("全フレーム復号検査",n+1);show();await waitUI()}
+ }
+ must(report.decoded===N,"decoded count");
+ report.duration_s=duration;report.min_decoded_sd=minSD;report.low_motion_transitions=low;report.video_generated=true;report.status="PASS_TECH_REVIEW_REQUIRED";report.stage="checkpoint";progress("保存",N);
+ const rec={id,recipe:RECIPE,start:START,count:N,blob,bytes:blob.size,sha256:report.sha256,qa:{...report}};
+ guard();await putPart(rec);const back=await getPart(id);must(recordValid(back,id)&&await sha256(back.blob)===rec.sha256,"checkpoint readback");report.stage="complete";report.checkpoint=true;return back;
+ }catch(e){report.status=cancel?"STOPPED":"FAIL";report.error=String(e.message||e);throw e}
+ finally{
+  try{mediaInput?.dispose();if(output&&!finalized)await output.cancel?.()}catch(e){}
+  try{gpu?.renderer.setRenderTarget(null);if(staging?.mapState==="mapped")staging.unmap();staging?.destroy();rt?.dispose();world?.dispose();if(uncaptured)gpu?.device.removeEventListener("uncapturederror",uncaptured);gpu?.renderer.dispose();gpu?.device.destroy();art?.release()}catch(e){report.cleanup_error=String(e)}
+  show();
+ }
+}
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const r=document.createRange();r.selectNodeContents(result);getSelection().removeAllRanges();getSelection().addRange(r)}};
+
+
+go.onclick=async()=>{
+ if(active||!GENERATION_ALLOWED)return;
+ active=true;cancel=false;go.disabled=true;stop.disabled=false;input.disabled=true;$("parts").textContent="";
+ const completed=[];try{
+  const file=input.files[0];must(file&&file.size===40006577,"V02 JSON required");must(await sha256(file)===PACK_SHA,"input SHA mismatch");
+  for(let id=0;id<CHAPTERS.length;id++){
+   guard();let rec=await getPart(id);if(rec){must(recordValid(rec,id)&&await sha256(rec.blob)===rec.sha256,"checkpoint invalid; stop without overwriting");}
+   else rec=await runPart(id);
+   completed.push({id,start:rec.start,count:rec.count,bytes:rec.bytes,sha256:rec.sha256,qa:rec.qa});await addLink(rec);
+   $("saved").textContent="保存済み "+completed.length+"/8";$("bar").value=CHAPTERS[id][1]-1479;await waitUI();
+  }
+  report={version:"FULL_V02",status:"PASS_ALL_PARTS_REVIEW_REQUIRED",completed,rendered_frames:5361,video_generated:true,assembled:false,audio:"none"};
+ }catch(e){report={...report,status:cancel?"STOPPED":"FAIL",error:String(e.message||e),completed};}
+ finally{active=false;go.disabled=!GENERATION_ALLOWED;stop.disabled=true;input.disabled=false;show();}
+};
+</script></html>
