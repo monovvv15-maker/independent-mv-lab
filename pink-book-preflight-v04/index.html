@@ -1,0 +1,40 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"><title>絵本 V04 入力検査</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#332633;background:#fff8fa}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #b96b90;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>絵本 V04</h1><p>非描画プリフライト専用。素材は端末内で読み込むだけ。送信・画像描画・動画生成は行いません。</p><label>V02入力JSONを選択 <input id="input" type="file" accept=".json,application/json"></label><br><button id="go">入力・動作環境を確認</button><button id="copy">結果をコピー</button><pre id="result"></pre><script>const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+const PACK_SHA='2c0b4e30bdd298672cd6b4d87185ae791c040acff60d5c417d0664a5edda20a4';
+const must=(b,m)=>{if(!b)throw Error(m)};
+async function loadPinkArt(file,{sha256,hashBytes,guard=()=>{},decode=globalThis.createImageBitmap}={}){
+ must(typeof sha256==='function'&&typeof hashBytes==='function'&&typeof decode==='function','host input helpers required');
+ must(await sha256(file)===PACK_SHA,'Pink pack SHA mismatch');
+ const p=JSON.parse(await file.text());
+ must(p.version==='PINK_BOOK_V02'&&p.generation_allowed===false,'pack schema/lock');
+ must(Object.keys(p.assets).length===32&&Object.keys(p.scenes).length===7&&p.cues.length===31,'pack asset/cue count');
+ const images={};
+ try {for(const [name,a] of Object.entries(p.assets)){guard();const raw=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));must(raw.length===a.bytes&&await hashBytes(raw)===a.sha256,'asset SHA '+name);const im=await decode(new Blob([raw],{type:'image/png'}));images[name]=im;must(im.width===a.size[0]&&im.height===a.size[1],'asset size '+name);}
+ return {images,scenes:p.scenes,cues:p.cues,release(){Object.values(images).forEach(im=>im.close?.())}};
+ }catch(e){Object.values(images).forEach(im=>im.close?.());throw e;}
+}
+
+const input=document.getElementById("input"),go=document.getElementById("go"),result=document.getElementById("result");
+let report={version:"V04",status:"READY",generation_allowed:false,rendered:false,video_generated:false,host_full_execution:false};
+function show(){result.textContent=JSON.stringify(report,null,2)}
+show();
+go.onclick=async()=>{
+  if(go.disabled)return;go.disabled=true;let art;
+  report={version:"V04",status:"CHECKING",generation_allowed:false,rendered:false,video_generated:false,host_full_execution:false};
+  show();
+  try{
+    must(isSecureContext&&!!crypto.subtle,"HTTPS secure context required");
+    const file=input.files[0];must(file&&file.size===40006577,"Select exact V02 JSON (40,006,577 bytes)");
+    report.file_bytes=file.size;
+    const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+    report.canvas2d=!!canvas.getContext("2d");must(report.canvas2d,"Canvas2D unavailable");
+    report.webcodecs={videoEncoder:typeof VideoEncoder==="function",videoDecoder:typeof VideoDecoder==="function",audioEncoder:typeof AudioEncoder==="function"};
+    report.webgpu_api=!!navigator.gpu;
+    art=await loadPinkArt(file,{sha256,hashBytes,guard:()=>{}});
+    report.assets=Object.keys(art.images).length;report.cues=art.cues.length;report.scenes=Object.keys(art.scenes).length;
+    report.status="PASS_INPUT_AND_CONTEXT_ONLY";
+  }catch(e){report.status="FAIL";report.error=String(e.message||e)}
+  finally{art?.release();go.disabled=false;show()}
+};
+document.getElementById("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const range=document.createRange();range.selectNodeContents(result);const sel=getSelection();sel.removeAllRanges();sel.addRange(range)}};
+</script></html>
