@@ -1,0 +1,226 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; media-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>絵本 V17 入力検査</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#332633;background:#fff8fa}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #b96b90;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>絵本 V17</h1><p>美術改善V17。動画生成は未承認のためロック中です。</p><label>V02入力JSONを選択 <input id="input" type="file" accept=".json,application/json"></label><br><button id="go" disabled>動画生成ロック中</button><button id="stop" disabled>停止</button><button id="copy">結果をコピー</button><p id="progress">未実行</p><progress id="bar" value="0" max="699" style="width:100%"></progress><p><a id="save" hidden>MP4を保存</a></p><video id="preview" hidden controls playsinline style="width:100%"></video><pre id="result"></pre><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script><script>const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+const PACK_SHA='2c0b4e30bdd298672cd6b4d87185ae791c040acff60d5c417d0664a5edda20a4';
+const must=(b,m)=>{if(!b)throw Error(m)};
+async function loadPinkArt(file,{sha256,hashBytes,guard=()=>{},decode=globalThis.createImageBitmap}={}){
+ must(typeof sha256==='function'&&typeof hashBytes==='function'&&typeof decode==='function','host input helpers required');
+ must(await sha256(file)===PACK_SHA,'Pink pack SHA mismatch');
+ const p=JSON.parse(await file.text());
+ must(p.version==='PINK_BOOK_V02'&&p.generation_allowed===false,'pack schema/lock');
+ must(Object.keys(p.assets).length===32&&Object.keys(p.scenes).length===7&&p.cues.length===31,'pack asset/cue count');
+ const images={};
+ try {for(const [name,a] of Object.entries(p.assets)){guard();const raw=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));must(raw.length===a.bytes&&await hashBytes(raw)===a.sha256,'asset SHA '+name);const im=await decode(new Blob([raw],{type:'image/png'}));images[name]=im;must(im.width===a.size[0]&&im.height===a.size[1],'asset size '+name);}
+ return {images,scenes:p.scenes,cues:p.cues,release(){Object.values(images).forEach(im=>im.close?.())}};
+ }catch(e){Object.values(images).forEach(im=>im.close?.());throw e;}
+}
+
+
+function poseV16(f){
+ const s=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)},mix=(a,b,t)=>a+(b-a)*t;
+ const t=f/30,entry=s((f-795)/45),rise=s((f-919)/70),turn=s((f-1040)/100),drift=s((f-1140)/100),reveal=s((f-1271)/85),exit=s((f-1418)/60);
+ const stage=f<919?"Q04":f<1271?"Q05":"Q06";
+ const ring={x:mix(.505,-2.7,rise)+5.4*turn-2.7*drift,y:mix(-2.465,-1.65,rise)+.55*Math.sin(Math.PI*turn),z:.45+.45*rise,rx:mix(1.2,0,rise)+.25*Math.sin(Math.PI*drift),ry:.88*Math.sin(2*Math.PI*turn)*rise,rz:.24*Math.sin(Math.PI*turn)-.18*Math.sin(Math.PI*drift),scale:mix(.65,1.2,rise),alpha:entry*(1-.72*reveal)*(1-exit)};
+ const particles=Array.from({length:7},(_,i)=>{
+  const a=2*Math.PI*i/7+.35,form=s((f-821-i*8)/75),spread=mix(1,2.3,reveal),leave=s((f-1280-i*5)/100);
+  const cx=ring.x*(1-reveal),cy=(ring.y+2.465*ring.scale)*(1-reveal);
+  return {x:mix((i%2?1:-1)*(7.5+i*.1),cx+Math.cos(a+.25*Math.sin(Math.PI*turn))*1.95*spread,form),y:mix(-3.1,cy+Math.sin(a)*1.55*spread,form)+.15*Math.sin((f-780)/16+i),z:.22+.12*(i%3)+.34*leave,scale:.8+.28*(i%3)+.20*Math.sin(Math.PI*leave),alpha:entry*(1-exit)*(.6+.25*form),ry:.3*Math.sin((f-780)/24+i)};
+ });
+ return {f,t,phase:stage,entry,exit,originalB:1-entry,originalD:exit,flip:-1.45*entry,ring,particles,light:1+.6*Math.sin(Math.PI*turn)+1.6*Math.sin(Math.PI*reveal),glow:reveal};
+}
+
+function artPoseV17(f,p){
+ const ease=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)};
+ const emerge=ease((f-815)/75),quantum=ease((f-1271)/132);
+ const sides=[-1,1].map((sign,i)=>({x:(i?5.625:-5.135)+sign*(.50*(1-emerge)+.16*Math.sin((f-815)/61+i)),y:1.005+.11*Math.sin((f-815)/48+i),z:-.43+i*.04,ry:sign*(.19*(1-emerge)+.045*Math.sin((f-815)/73+i)),alpha:emerge*(1-quantum)*.93}));
+ const extra=Array.from({length:3},(_,i)=>{const a=(f-850)/105+i*2.1,appear=ease((f-850-i*15)/45);return {x:(i===0?-5.6:i===1?5.6:0)+.58*Math.sin(a),y:(i===2?3.25:i===0?-.3:2.0)+.40*Math.cos(a),z:.10+i*.18,ry:.40*Math.sin(a),scale:1.15+i*.27,alpha:appear*(1-p.exit)*(.64+.10*Math.sin(a))}});
+ return {sides,extra,quantum:Math.max(p.originalD,quantum*.88)};
+}
+
+const GENERATION_ALLOWED=false;
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// V13 existing Three r180 / WebGPURenderer init pattern; scene only, no encoder.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=false;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+function buildMicro(T,art){
+ const scene=new T.Scene();scene.background=new T.Color(0xffeee6);
+ const camera=new T.OrthographicCamera(-8.36,8.36,4.705,-4.705,.1,100);camera.position.set(0,0,15);camera.lookAt(0,0,0);
+ const textures=new Map(),materials=[],geometry=new T.PlaneGeometry(16.72,9.41);
+ // ImageBitmap decoded by existing V04 loader; orientation needs first rendered review.
+ const uv=geometry.attributes.uv;for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));
+ const tex=n=>{if(!textures.has(n)){const t=new T.Texture(art.images[n]);t.flipY=false;t.colorSpace=T.SRGBColorSpace;t.needsUpdate=true;textures.set(n,t)}return textures.get(n)};
+ function plate(n,parent,z,order,lit=false,alpha=true){
+ const o={map:tex(n),side:T.DoubleSide,transparent:alpha,depthWrite:!alpha,alphaTest:alpha?.025:0};
+ const m=lit?new T.MeshStandardMaterial({...o,roughness:.9,metalness:0}):new T.MeshBasicMaterial(o);materials.push(m);
+ const mesh=new T.Mesh(geometry,m);mesh.position.z=z;mesh.renderOrder=order;mesh.castShadow=false;mesh.receiveShadow=false;parent.add(mesh);return mesh;
+ }
+ const base=plate("book/PAPER_BACKGROUND.png",scene,-.65,0,false,false);
+ const B=art.scenes.B.layers,D=art.scenes.D.layers,E=art.scenes.E.layers;
+ const oldB=new T.Group(),oldD=new T.Group();scene.add(oldB,oldD);
+ // Complete still originals, not stretched partial masks; no large motion of cutout backgrounds.
+ const bPlates=B.map((n,i)=>plate(n,oldB,-.3,10+i));
+ const dPlates=D.map((n,i)=>plate(n,oldD,-.50+i*.004,4+i));
+ // Existing B background, use only exact opaque crop regions (no hidden pixels).
+ const scenicGeometries=[];
+ function scenicCrop(x0,x1,side,order){
+  const h=7.40,w=(x1-x0)/100,g=new T.PlaneGeometry(w,h,24,24);
+  scenicGeometries.push(g);
+  const uv=g.attributes.uv,colors=[];
+  const ease=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)};
+  for(let i=0;i<uv.count;i++){
+   const u=uv.getX(i),v=1-uv.getY(i);
+   uv.setXY(i,(x0+u*(x1-x0))/1672,v*740/941);
+   const inner=side<0?1-u:u;
+   const a=ease(inner/.36)*ease((1-v)/.22)*ease(v/.10);
+   colors.push(1,1,1,a);
+  }
+  g.setAttribute("color",new T.Float32BufferAttribute(colors,4));
+  const m=new T.MeshBasicMaterial({map:tex(B[0]),transparent:true,depthWrite:false,vertexColors:true,side:T.DoubleSide,alphaTest:.005,opacity:0});
+  materials.push(m);const mesh=new T.Mesh(g,m);mesh.renderOrder=order;scene.add(mesh);return mesh;
+ }
+ const scenery=[scenicCrop(0,645,-1,2),scenicCrop(1125,1672,1,3)];
+ // Existing E02 pink particle alpha cutout. Reuse as decorative motes, not electron model.
+ const extraMotes=Array.from({length:3},(_,i)=>{
+  const g=new T.Group();scene.add(g);const m=plate(E[2],g,0,54+i,true);
+  m.position.set(5.488,-.935,0);return {g,m};
+ });
+ const book=plate(B[3],scene,.65,70);
+ const ring=new T.Group();scene.add(ring);
+ const ringPaper=plate(B[2],ring,0,40,true);
+ // Full texture retained; visible alpha bounds (659,237)-(1114,717), hinge at bottom.
+ ringPaper.position.set(-.505,2.465,0);
+ const particles=Array.from({length:7},(_,i)=>{
+ const g=new T.Group();scene.add(g);const m=plate(D[2],g,0,45+i,true);
+ // Visible alpha bounds (997,7)-(1060,68); independent paper motifs, not electron trajectories.
+ m.position.set(-1.925,-4.33,0);return {g,m};
+ });
+ // V17: transparent PNG silhouette, not a full rectangular shadow caster.
+ function shadowFor(n,order){
+  const g=new T.Group();scene.add(g);
+  const m=new T.MeshBasicMaterial({map:tex(n),color:0x654354,transparent:true,depthWrite:false,side:T.DoubleSide,alphaTest:.025,opacity:0});
+  materials.push(m);const mesh=new T.Mesh(geometry,m);mesh.renderOrder=order;g.add(mesh);return {g,mesh};
+ }
+ const ringShadow=shadowFor(B[2],20);ringShadow.mesh.position.copy(ringPaper.position);
+ const particleShadows=particles.map(({m},i)=>{const a=shadowFor(D[2],21+i);a.mesh.position.copy(m.position);return a});
+ function setShadow(sh,src,alpha){sh.g.visible=src.visible&&alpha>0;sh.g.position.set(src.position.x+.12,src.position.y-.18,-.59);sh.g.rotation.set(src.rotation.x,src.rotation.y,src.rotation.z);sh.g.scale.copy(src.scale);sh.mesh.material.opacity=alpha*.20;}
+ const hemi=new T.HemisphereLight(0xffffff,0xffd8df,1.35);scene.add(hemi);
+ const key=new T.DirectionalLight(0xfff2df,1.8);key.position.set(-4,6,9);key.castShadow=false;key.shadow.mapSize.set(1024,1024);
+ Object.assign(key.shadow.camera,{left:-10,right:10,top:6,bottom:-6,near:.1,far:30});
+ key.shadow.bias=-.0002;key.shadow.normalBias=.015;scene.add(key,key.target);
+ const glow=new T.PointLight(0xffbadf,1,14,2);glow.position.set(0,1,3);scene.add(glow);
+ function apply(f){
+ const p=poseV16(f),artPose=artPoseV17(f,p);
+ oldB.visible=p.originalB>0;oldB.rotation.y=p.flip;bPlates.forEach(m=>m.material.opacity=p.originalB);
+ oldD.visible=artPose.quantum>0;dPlates.forEach(m=>m.material.opacity=artPose.quantum);
+ scenery.forEach((m,i)=>{const a=artPose.sides[i];m.visible=a.alpha>0;m.position.set(a.x,a.y,a.z);m.rotation.y=a.ry;m.material.opacity=a.alpha;});
+ extraMotes.forEach(({g,m},i)=>{const a=artPose.extra[i];g.visible=a.alpha>0;g.position.set(a.x,a.y,a.z);g.rotation.y=a.ry;g.scale.setScalar(a.scale);m.material.opacity=a.alpha;});
+ book.visible=p.entry>0&&p.exit<1;book.material.opacity=p.entry*(1-p.exit);
+ ring.visible=p.ring.alpha>0;ring.position.set(p.ring.x,p.ring.y,p.ring.z);ring.rotation.set(p.ring.rx,p.ring.ry,p.ring.rz);ring.scale.setScalar(p.ring.scale);ringPaper.material.opacity=p.ring.alpha;
+ particles.forEach(({g,m},i)=>{const a=p.particles[i];g.visible=a.alpha>0;g.position.set(a.x,a.y,a.z);g.rotation.y=a.ry;g.scale.setScalar(a.scale);m.material.opacity=a.alpha});
+ setShadow(ringShadow,ring,p.ring.alpha);
+ particles.forEach(({g},i)=>setShadow(particleShadows[i],g,p.particles[i].alpha*.65));
+ glow.position.set(p.ring.x,p.ring.y+2,3);glow.intensity=p.light;scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);return p;
+ }
+ function dispose(){scenicGeometries.forEach(g=>g.dispose());geometry.dispose();materials.forEach(m=>m.dispose());textures.forEach(t=>t.dispose());key.shadow.map?.dispose();scene.clear();}
+ return {scene,camera,apply,dispose,ring,particles,geometry,counts:{textures:textures.size,materials:materials.length,independent_objects:13}};
+}
+
+const W=1280,H=720,FPS=30,N=699,START=780,MAX_BYTES=48*1024*1024;
+const $=id=>document.getElementById(id),input=$("input"),go=$("go"),result=$("result"),stop=$("stop"),save=$("save"),preview=$("preview");
+let report={version:"V17",status:"READY",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false},active=false,cancel=false,downloadURL=null;
+function show(){result.textContent=JSON.stringify(report,null,2)}
+function guard(){must(GENERATION_ALLOWED&&!cancel,"stopped");}
+function progress(label,n){$("progress").textContent=label+" "+n+"/"+N;$("bar").value=n;}
+function waitUI(){return new Promise(r=>setTimeout(r,0))}
+show();
+stop.onclick=()=>{cancel=true;stop.disabled=true};
+go.onclick=async()=>{
+ if(active)return;active=true;cancel=false;go.disabled=true;stop.disabled=false;input.disabled=true;
+ if(downloadURL){preview.pause();preview.removeAttribute("src");preview.load();URL.revokeObjectURL(downloadURL);downloadURL=null;}
+ save.hidden=true;preview.hidden=true;$("bar").value=0;
+ let art,gpu,world,rt,staging,output,finalized=false,mediaInput,deviceError=null,lost=false,uncaptured;
+ report={version:"V17",status:"RUNNING",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false,stage:"input",submitted:0,decoded:0,audio:"none",width:W,height:H,fps:FPS,global_frames:[START,START+N-1]};
+ show();
+ try{
+ guard();const file=input.files[0];must(file&&file.size===40006577,"V02 JSON required");
+ art=await loadPinkArt(file,{sha256,hashBytes,guard});report.assets=Object.keys(art.images).length;guard();
+ report.stage="gpu";show();gpu=await gpuSetup();const {T,renderer,device}=gpu;
+ device.lost.then(()=>{lost=true});uncaptured=e=>{deviceError=e.error?.message||"GPU error"};device.addEventListener("uncapturederror",uncaptured);
+ report.backend="three-r180-webgpu";report.three_revision=T.REVISION;
+ world=buildMicro(T,art);report.scene=world.counts;guard();
+ report.stage="encoder";show();const m=await deadline(import("https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm"),30000,"Mediabunny");
+ const target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});
+ const vs=new m.VideoSampleSource({codec:"avc",fullCodecString:"avc1.640028",bitrate:8000000,keyFrameInterval:1,latencyMode:"quality"});
+ output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,"encoder start");
+ // Existing V13 direct GPU texture-to-buffer path. Depth enabled for V14 3D scene.
+ rt=new T.RenderTarget(W,H,{format:T.RGBAFormat,type:T.UnsignedByteType,colorSpace:T.SRGBColorSpace,depthBuffer:true,stencilBuffer:false,samples:0,generateMipmaps:false});
+ const bytes=W*H*4;must(W*4%256===0,"row alignment");
+ staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ renderer.setRenderTarget(rt);report.stage="render";
+ const rawHashes=new Set();let repeated=0,previous=null;
+ for(let j=0;j<N;j++){
+  guard();must(!lost&&!deviceError,deviceError||"GPU lost");
+  world.apply(START+j);
+  await deadline(renderer.renderAsync(world.scene,world.camera),20000,"scene render");
+  await deadline(device.queue.onSubmittedWorkDone(),20000,"GPU completion");
+  const tex=renderer.backend.get(rt.texture).texture;
+  must(tex&&["rgba8unorm","rgba8unorm-srgb"].includes(tex.format)&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"GPU target format");
+  const cmd=device.createCommandEncoder();
+  cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});device.queue.submit([cmd.finish()]);
+  try{
+   await deadline(staging.mapAsync(GPUMapMode.READ),20000,"GPU map");guard();
+   const pixels=new Uint8Array(staging.getMappedRange());must(pixels.length===bytes,"RGBA size");
+   const hash=await deadline(hashBytes(pixels),10000,"frame SHA");rawHashes.add(hash);if(hash===previous)repeated++;previous=hash;
+   const sample=new m.VideoSample(pixels,{format:"RGBA",codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});
+   try{await deadline(vs.add(sample,j===0?{keyFrame:true}:undefined),20000,"frame encode");}finally{sample.close()}
+   report.rendered=true;report.submitted=j+1;
+  }finally{if(staging.mapState==="mapped")staging.unmap()}
+  progress("描画・MP4化",j+1);if(j%10===0){show();await waitUI()}
+ }
+ must(rawHashes.size>1,"all frames identical");report.distinct_raw_frames=rawHashes.size;report.repeated_adjacent_frames=repeated;report.stage="finalize";show();
+ renderer.setRenderTarget(null);rt.dispose();rt=null;staging.destroy();staging=null;
+ await deadline(output.finalize(),45000,"MP4 finalize");finalized=true;guard();
+ must(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_BYTES,"MP4 size");
+ const blob=new Blob([target.buffer],{type:"video/mp4"});report.stage="verify";report.bytes=blob.size;report.sha256=await sha256(blob);show();
+ // Reuse V13 packet + full decoded frame checks. Record static intervals instead of applying another work's motion gate.
+ mediaInput=new m.Input({source:new m.BlobSource(blob),formats:m.ALL_FORMATS});
+ const track=await mediaInput.getPrimaryVideoTrack();must(track&&!(await mediaInput.getPrimaryAudioTrack()),"track mismatch");
+ must(await track.getCodec()==="avc"&&await track.getDisplayWidth()===W&&await track.getDisplayHeight()===H,"codec or dimensions");
+ const duration=await track.computeDuration(),first=await track.getFirstTimestamp();must(Math.abs(duration-N/FPS)<.005&&Math.abs(first)<.002,"duration / first PTS");
+ const seen=new Set();let packets=0;for await(const p of new m.EncodedPacketSink(track).packets(undefined,undefined,{verifyKeyPackets:true})){
+  guard();const n=Math.round((p.timestamp-first)*FPS);must(n>=0&&n<N&&!seen.has(n)&&Math.abs(p.timestamp-first-n/FPS)<.002&&Math.abs(p.duration-1/FPS)<.002,"packet PTS");
+  if(!packets)must(n===0&&p.type==="key","first keyframe");seen.add(n);packets++;
+ }
+ must(packets===N,"packet count");report.packets=packets;
+ const thumb=document.createElement("canvas");thumb.width=128;thumb.height=72;const ctx=thumb.getContext("2d",{willReadFrequently:true});must(ctx,"decode QA context");
+ let prev=null,minSD=Infinity,low=0;
+ for await(const f of new m.CanvasSink(track,{width:128,height:72,fit:"contain"}).canvases()){
+  guard();const n=report.decoded;must(n<N&&Math.abs(f.timestamp-first-n/FPS)<.002,"decoded PTS");
+  ctx.drawImage(f.canvas,0,0,128,72);const d=ctx.getImageData(0,0,128,72).data;let sum=0,sq=0,mad=0;
+  for(let k=0;k<d.length;k+=4){const x=(d[k]+d[k+1]+d[k+2])/3;sum+=x;sq+=x*x;if(prev)mad+=(Math.abs(d[k]-prev[k])+Math.abs(d[k+1]-prev[k+1])+Math.abs(d[k+2]-prev[k+2]))/3}
+  const count=d.length/4,mean=sum/count,sd=Math.sqrt(Math.max(0,sq/count-mean*mean));minSD=Math.min(minSD,sd);must(sd>2&&mean>5&&mean<250,"invalid decoded pixels at "+n);if(prev&&mad/count<.1)low++;prev=d;
+  report.decoded++;if(n%30===0){progress("全フレーム復号検査",n+1);show();await waitUI()}
+ }
+ must(report.decoded===N,"decoded count");
+ report.duration_s=duration;report.min_decoded_sd=minSD;report.low_motion_transitions=low;report.video_generated=true;report.status="PASS_TECH_REVIEW_REQUIRED";report.stage="complete";progress("完成",N);
+ downloadURL=URL.createObjectURL(blob);save.href=downloadURL;save.download="PINK_MICRO_V17_WEBGPU_REVIEW.mp4";save.hidden=false;save.textContent="完成MP4を保存";preview.src=downloadURL;preview.hidden=false;
+ }catch(e){report.status=cancel?"STOPPED":"FAIL";report.error=String(e.message||e)}
+ finally{
+  try{mediaInput?.dispose();if(output&&!finalized)await output.cancel?.()}catch(e){}
+  try{gpu?.renderer.setRenderTarget(null);if(staging?.mapState==="mapped")staging.unmap();staging?.destroy();rt?.dispose();world?.dispose();if(uncaptured)gpu?.device.removeEventListener("uncapturederror",uncaptured);gpu?.renderer.dispose();gpu?.device.destroy();art?.release()}catch(e){report.cleanup_error=String(e)}
+  active=false;go.disabled=false;stop.disabled=true;input.disabled=false;show();
+ }
+};
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const r=document.createRange();r.selectNodeContents(result);getSelection().removeAllRanges();getSelection().addRange(r)}};
+</script></html>
