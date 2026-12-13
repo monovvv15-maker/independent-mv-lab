@@ -37,8 +37,8 @@ const GENERATION_ALLOWED=true;
 // Scene-specific V38 matching compositor; V30 Three r180 device and MP4/QA code retained.
 // No new art, no substitution with the CPU rendered movie.
 const WGSL=`
-struct Params { t:f32, e:f32, k:f32, n:u32 }
-struct Layer { kind:i32,x:i32,y:i32,w:i32,h:i32,off:i32,patch:i32,pad:i32,dx:f32,dy:f32,pad2:f32,pad3:f32 }
+struct Params { t:f32, e:f32, k:f32, n:u32, }
+struct Layer { kind:i32,x:i32,y:i32,w:i32,h:i32,off:i32,bgpatch:i32,pad:i32,dx:f32,dy:f32,pad2:f32,pad3:f32, }
 @group(0) @binding(0) var<storage,read> data:array<u32>;
 @group(0) @binding(1) var<storage,read> layers:array<Layer>;
 @group(0) @binding(2) var<uniform> p:Params;
@@ -61,20 +61,20 @@ fn composite(@builtin(global_invocation_id) gid:vec3u){
  let x=i32(gid.x);let y=i32(gid.y);if(x>=W||y>=H){return;}
  let ix=y*W+x;var c=pixel(W*H,x,y,W).rgb;let orig=pixel(0,x,y,W).rgb;
  for(var j:u32=0u;j<p.n;j=j+1u){
-  let l=layers[j];var local=vec2i(x-l.x,y-l.y);
-  if(l.kind==0){local-=vec2i(round(vec2f(l.dx,l.dy)*p.e));}
-  if(local.x<0||local.y<0||local.x>=l.w||local.y>=l.h){continue;}
-  let a=pixel(l.off,local.x,local.y,l.w);
+  let l=layers[j];var loc=vec2i(x-l.x,y-l.y);
+  if(l.kind==0){loc-=vec2i(round(vec2f(l.dx,l.dy)*p.e));}
+  if(loc.x<0||loc.y<0||loc.x>=l.w||loc.y>=l.h){continue;}
+  let a=pixel(l.off,loc.x,loc.y,l.w);
   if(l.kind==0){c=mix(c,a.rgb,a.a);}
   else if(l.kind==1){c+=a.rgb*(0.30*sin(2.0*PI*p.t+f32(j)*0.4)*p.e);}
   else if(l.kind==2){
-   let wave=(0.5+0.5*sin(2.0*PI*(p.t*2.0-f32(local.y)/f32(max(l.h,1))*0.8)+f32(j)*0.5))*p.e;
-   let q=vec2f(local)-vec2f(l.dx,l.dy)*a.a*wave;
+   let wave=(0.5+0.5*sin(2.0*PI*(p.t*2.0-f32(loc.y)/f32(max(l.h,1))*0.8)+f32(j)*0.5))*p.e;
+   let q=vec2f(loc)-vec2f(l.dx,l.dy)*a.a*wave;
    let b=interp(l.off,q,l.w,l.h,1);c+=(b.rgb-a.rgb)*a.a;
   }else{
-   let q=vec2f(local)-vec2f(l.dx,l.dy)*p.e;
-   let b=interp(l.off,q,l.w,l.h,0);let patch=pixel(l.patch,local.x,local.y,l.w).rgb;
-   c+=mix(patch,b.rgb,b.a)-orig;
+   let q=vec2f(loc)-vec2f(l.dx,l.dy)*p.e;
+   let b=interp(l.off,q,l.w,l.h,0);let bgpatch=pixel(l.bgpatch,loc.x,loc.y,l.w).rgb;
+   c+=mix(bgpatch,b.rgb,b.a)-orig;
   }
  }
  mid[u32(ix)]=pack4x8unorm(vec4f(clamp(c,vec3f(0.0),vec3f(1.0)),1.0));
