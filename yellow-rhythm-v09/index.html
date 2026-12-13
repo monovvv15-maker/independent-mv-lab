@@ -1,0 +1,93 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; form-action 'none'; base-uri 'none'; object-src 'none'"><title>YELLOW V09 非描画接続</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#332b12;background:#fffbea}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #b58b20;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>YELLOW｜音ゲー美術 V09</h1><p>V07入力JSONを1つ選択。素材・キュー・WebGPU deviceを確認します。画像・動画は生成しません。素材は端末内だけで処理します。</p><label>V07入力JSON<input id="input" type="file" accept=".json,application/json"></label><br><button id="go">非描画接続確認</button><button id="copy">結果をコピー</button><pre id="result"></pre><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script><script>const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+const must=check;
+const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+const deadline=(p,ms,label)=>new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error(label+" timeout")),ms);Promise.resolve(p).then(v=>{clearTimeout(timer);resolve(v)},e=>{clearTimeout(timer);reject(e)})});
+const GENERATION_ALLOWED=false; const N=4608;
+const CUES=[{"id":"S01-01/L","start":0,"end":6},{"id":"S01-02/L","start":6,"end":50},{"id":"S02-01/L","start":50,"end":94},{"id":"S02-02/L","start":94,"end":136},{"id":"S02-03/L","start":136,"end":186},{"id":"S02-04/L","start":186,"end":213},{"id":"S03-01/L","start":213,"end":269},{"id":"S03-02/L","start":269,"end":342},{"id":"S03-03/L","start":342,"end":431},{"id":"S04-01/L","start":431,"end":503},{"id":"S04-02/L","start":503,"end":598},{"id":"S04-03/L","start":598,"end":699},{"id":"S05-01/L","start":699,"end":776},{"id":"S05-02/L","start":776,"end":847},{"id":"S05-03/L","start":847,"end":936},{"id":"S06-01/L","start":936,"end":1027},{"id":"S06-02/L","start":1027,"end":1083},{"id":"S06-03/L","start":1083,"end":1127},{"id":"S07-01/L","start":1127,"end":1168},{"id":"S07-02/L","start":1168,"end":1214},{"id":"S08-01/L","start":1214,"end":1254},{"id":"S08-02/L","start":1254,"end":1302},{"id":"S09-01/L","start":1302,"end":1391},{"id":"S09-02/L","start":1391,"end":1475},{"id":"S09-03/L","start":1475,"end":1563}];
+const V03_AUDIO_BEATS=[[6,1],[17,2],[28,1],[39,1],[50,2],[61,3],[72,1],[83,2],[94,3],[105,4],[116,1],[127,2],[138,3],[149,4],[160,1],[172,2],[183,3],[194,4],[205,1],[216,2],[227,3],[238,4],[249,1],[260,2],[271,3],[282,4],[293,1],[304,2],[315,3],[326,4],[337,1],[348,2],[359,3],[370,4],[381,1],[392,2],[403,3],[414,4],[425,1],[436,2],[447,3],[458,4],[469,1],[480,2],[491,3],[502,4],[512,1],[523,2],[534,3],[545,4],[556,1],[567,2],[578,3],[589,4],[600,1],[611,2],[622,3],[633,4],[644,1],[655,2],[666,3],[677,4],[688,1],[699,2],[710,3],[721,4],[732,1],[743,2],[753,3],[764,4],[775,1],[786,2],[797,3],[808,4],[819,1],[830,2],[841,3],[852,4],[863,1],[874,2],[885,3],[896,4],[907,1],[918,2],[929,3],[940,4],[951,1],[962,2],[973,3],[984,4],[995,1],[1006,2],[1017,3],[1027,4],[1038,1],[1049,2],[1060,3],[1071,4],[1082,1],[1093,2],[1104,3],[1115,4],[1126,1],[1137,2],[1148,3],[1158,4],[1169,1],[1180,2],[1191,3],[1202,4],[1213,1],[1224,2],[1235,3],[1246,4],[1257,1],[1268,2],[1279,3],[1290,4],[1301,1],[1312,2],[1323,3],[1334,4],[1345,1],[1356,2],[1367,3],[1377,4],[1388,1],[1399,2],[1410,3],[1421,4],[1432,1],[1443,2],[1454,3],[1465,4],[1476,1],[1487,2],[1498,3],[1509,4],[1519,1],[1530,2],[1541,3],[1552,4]];
+function cueAt(f){const q=CUES.find(q=>f>=q.start&&f<q.end);check(q,"missing absolute cue "+f);return q;}
+const v03beatPulse=f=>{let p=0;for(const [at,bar] of V03_AUDIO_BEATS){if(at>f)break;const d=f-at;if(d<6)p=Math.max(p,(d<2?d/2:(6-d)/4)*(bar===1?1:.65));}return p;};
+function worldTime(q,f){while(f>q.start&&v10PlannedStill(f))f--;return q.id==="S06-02/L"?q.start:f;}
+function v10PlannedStill(f){
+ // Absolute transition f-1 -> f; only explicit still/settled portions in V05 and V08.
+ return [[1,5],[73,93],[161,185],[203,212],[214,268],[294,341],[403,430],[548,597],[730,775],[789,846],[860,935],[1038,1082],[1175,1189],[1191,1213],[1235,1253],[1267,1301],[1315,1390],[2180,2259],[2273,2357],[2371,2421],[2435,2498],[2512,2565],[2591,2694],[2696,2780],[3950,3994],[4100-55,4099],[4436,4459],[4497,4516],[4518,4551],[4553,4576]].some(([a,b])=>f>=a&&f<=b);
+}
+const RHYTHM_PACK_SHA="a484d001e55b84f8be63d6567ed9757027c38fe3bdbf0d184a0eec1ae08f554d";
+const RHYTHM_KEYS=[
+"originals/A_V05_original.png","originals/B_V05_original.png",
+"layers/A_console_controls.png","layers/A_left_speaker.png","layers/A_right_speaker.png","layers/B_left_wall_panel.png","layers/B_right_wall_panel.png","layers/B_step_platform.png",
+"masks/A_emissive_gold.png","masks/A_emissive_cyan.png","masks/A_emissive_pink.png","masks/A_keys_light.png","masks/A_left_deck_light.png","masks/A_right_deck_light.png",
+"masks/B_emissive_gold.png","masks/B_emissive_cyan.png","masks/B_emissive_pink.png","masks/B_arrow_up.png","masks/B_arrow_down.png","masks/B_arrow_left.png","masks/B_arrow_right.png"];
+let rhythmArt=null;
+async function loadRhythm(file,guard=()=>{},keep=false){
+ check(file&&file.size===28197622,"V07 JSONを選択");
+ check(await sha256(file)===RHYTHM_PACK_SHA,"V07 input SHA mismatch");
+ const p=JSON.parse(await file.text());
+ check(p.version==="YELLOW_RHYTHM_ART_V07_INPUT"&&p.source_zip_sha256==="bcaf720970417bdc946147d60182a124a1f0f82e852b35b945150b6894e94667"&&p.canvas.join(",")==="1672,941"&&Object.keys(p.assets).length===21,"V07 manifest");
+ const images={},meta={};let count=0;
+ try{
+ for(const n of RHYTHM_KEYS){
+  guard();const a=p.assets[n];check(a&&a.path===n,"missing V07 "+n);
+  const bytes=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));check(bytes.length===a.bytes&&await hashBytes(bytes)===a.sha256,"V07 asset SHA "+n);
+  const im=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
+  try{check(im.width===1672&&im.height===941,"V07 dimensions "+n);meta[n]={role:a.role,sha256:a.sha256};count++;
+  if(keep&&!n.startsWith("layers/"))images[n]=im;else im.close();
+  }catch(e){im.close();throw e}
+ }
+ return {images,meta,source:p,decoded:count,tints:new Map()};
+ }catch(e){Object.values(images).forEach(im=>im.close());throw e}
+}
+
+function v07RhythmState(f){
+ if(f<0||f>=1563)return null;
+ const q=cueAt(f),j=worldTime(q,f),id=q.id.split("/")[0],p=v03beatPulse(j),scene=j<342?"A":"B";
+ const quiet=["S01-01","S03-01","S06-02"].includes(id);
+ const lights={};const add=(name,opacity,color)=>{if(opacity>0)lights["masks/"+scene+"_"+name+".png"]={opacity:Math.min(.8,opacity),color};};
+ if(!quiet){
+  const bar=V03_AUDIO_BEATS.reduce((n,x)=>x[0]<=j?x[1]:n,1);
+  add("emissive_gold",.09+.20*p,"#ffdc40");add("emissive_cyan",.06+.16*p,"#44dfff");
+  if(scene==="A"){add(["keys_light","left_deck_light","keys_light","right_deck_light"][bar-1]||"keys_light",.53*p,"#ffe36b");}
+  else if(id==="S07-01"){const a=Math.round(37.58*30);add("arrow_left",Math.max(0,1-Math.abs(j-a)/5)*.62,"#ff70db");}
+  else if(id==="S08-01"){const a=Math.round(40.452*30);add("arrow_up",Math.max(0,1-Math.abs(j-a)/12)*.45,"#72ef95");}
+  else if(!["S07-02","S09-01"].includes(id)){add(["arrow_left","arrow_down","arrow_up","arrow_right"][bar-1]||"arrow_up",.48*p,bar===2?"#56eaff":"#ffe36b");}
+ }
+ return {scene,white:id==="S03-01",frame:j,beat:p,lights};
+}
+
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=true;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+const input=document.getElementById("input"),go=document.getElementById("go"),result=document.getElementById("result");
+let report={version:"YELLOW_RHYTHM_V09",status:"READY",generation_allowed:false,rendered:false,video_generated:false,webgpu_device_verified:false};
+function show(){result.textContent=JSON.stringify(report,null,2)}show();
+go.onclick=async()=>{
+ if(go.disabled)return;go.disabled=true;let gpu;
+ report={version:"YELLOW_RHYTHM_V09",status:"CHECKING",generation_allowed:false,rendered:false,video_generated:false,webgpu_device_verified:false};show();
+ try{
+  check(!GENERATION_ALLOWED,"generation lock");
+  const a=await loadRhythm(input.files[0]);report.decoded=a.decoded;report.originals=2;report.cutouts=6;report.masks=13;
+  let last=null,still=0;const used=new Set();
+  for(let f=0;f<1563;f++){const p=v07RhythmState(f);check(p.scene===(f<342?"A":"B"),"stage boundary");
+   for(const [k,v] of Object.entries(p.lights)){check(a.meta[k]&&Number.isFinite(v.opacity)&&v.opacity>=0&&v.opacity<=.8,"mask mapping "+k);used.add(k);}
+   if(f>0&&v10PlannedStill(f)){check(JSON.stringify(p)===JSON.stringify(last),"still frame "+f);still++;}last=p;
+  }
+  check(v07RhythmState(1563)===null&&v07RhythmState(4607)===null,"later range");check(still===635&&used.size===11,"expected mapping");
+  Object.assign(report,{input_and_cues:"PASS",connected_frames:1563,still_transitions:still,used_masks:used.size,cue_subset:CUES.length,beat_subset:V03_AUDIO_BEATS.length,protected_frames:843});show();
+  gpu=await gpuSetup();Object.assign(report,{status:"PASS_DEVICE_AND_INPUT_CUE_NON_RENDER",webgpu_device_verified:true,three_revision:gpu.T.REVISION,backend:"three-r180-webgpu"});
+ }catch(e){report.status="HOLD";report.error=String(e.message||e)}
+ finally{try{gpu?.renderer.dispose()}finally{go.disabled=false;show()}}
+};
+document.getElementById("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const r=document.createRange();r.selectNodeContents(result);getSelection().removeAllRanges();getSelection().addRange(r)}};
+</script></html>
