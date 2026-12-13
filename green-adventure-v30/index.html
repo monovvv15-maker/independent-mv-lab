@@ -1,0 +1,207 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; media-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>冒険世界 V30 比較試写</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#15372c;background:#f2fff9}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #298a64;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>冒険世界 V30</h1><p>3舞台・18秒の発光球・加速比較試写。動画生成開始ボタンを押した場合だけ描画します。素材は端末内処理。Safariを前面に保ってください。</p><label>V27入力JSONを選択 <input id="input" type="file" accept=".json,application/json"></label><br><button id="go">冒険試写・動画生成開始</button><button id="stop" disabled>停止</button><button id="copy">結果をコピー</button><p id="progress">未実行</p><progress id="bar" value="0" max="540" style="width:100%"></progress><p><a id="save" hidden>MP4を保存</a></p><video id="preview" hidden controls playsinline style="width:100%"></video><pre id="result"></pre><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script><script>const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+
+const PACK_SHA='05edb2391edff23b080b8aaa17bac9900cc8987855bb9a05225ab5016ba74766';
+const must=(b,m)=>{if(!b)throw Error(m)};
+async function loadGreenArt(file,{sha256,hashBytes,guard=()=>{},decode=globalThis.createImageBitmap}={}){
+ must(typeof sha256==='function'&&typeof hashBytes==='function'&&typeof decode==='function','host input helpers required');
+ must(await sha256(file)===PACK_SHA,'Green pack SHA mismatch');
+ const p=JSON.parse(await file.text());
+ must(p.version==='GREEN_ADVENTURE_V27'&&p.generation_allowed===false,'pack schema/lock');
+ must(Object.keys(p.assets).length===26&&Object.keys(p.scenes).length===6&&p.pose_frames===180,'pack asset/cue count');
+ const images={};
+ try {for(const [name,a] of Object.entries(p.assets)){guard();const raw=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));must(raw.length===a.bytes&&await hashBytes(raw)===a.sha256,'asset SHA '+name);const im=await decode(new Blob([raw],{type:'image/png'}));images[name]=im;must(im.width===a.size[0]&&im.height===a.size[1],'asset size '+name);}
+ return {images,scenes:p.scenes,pose_frames:p.pose_frames,release(){Object.values(images).forEach(im=>im.close?.())}};
+ }catch(e){Object.values(images).forEach(im=>im.close?.());throw e;}
+}
+
+
+
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// V13 existing Three r180 / WebGPURenderer init pattern; scene only, no encoder.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=false;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+
+
+const GENERATION_ALLOWED=true;
+function buildAdventure(T,art,name){
+ const s=art.scenes[name];must(s&&!s.baked_electron,"unsafe background");
+ const scene=new T.Scene();scene.background=new T.Color(0x00251e);
+ const camera=new T.PerspectiveCamera(33.4,16/9,.1,100);camera.position.set(0,0,15);camera.lookAt(0,0,0);
+ const geometry=new T.PlaneGeometry(1,1),uv=geometry.attributes.uv;
+ for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));
+ const textures=new Map(),materials=[],objects={};
+ function tex(n,mask=false){
+  const k=n+":"+mask;if(!textures.has(k)){
+   must(art.images[n],"missing texture "+n);const t=new T.Texture(art.images[n]);t.flipY=false;t.colorSpace=mask?T.NoColorSpace:T.SRGBColorSpace;t.needsUpdate=true;textures.set(k,t);
+  }return textures.get(k);
+ }
+ function plane(parent,n,width,z,order,glow=false,mask=null,opaque=false){
+  const opts={map:tex(n),transparent:!opaque,depthWrite:opaque,side:T.DoubleSide,alphaTest:opaque?0:.01};
+  if(glow){opts.alphaMap=tex(mask,true);opts.blending=T.AdditiveBlending;opts.depthWrite=false;opts.opacity=0;}
+  const m=new T.MeshBasicMaterial(opts),o=new T.Mesh(geometry,m);materials.push(m);o.scale.set(width,width*art.images[n].height/art.images[n].width,1);o.position.z=z;o.renderOrder=order;parent.add(o);return o;
+ }
+ const bg=plane(scene,s.background,24,-2,0,false,null,true); bg.material.color.setRGB(.78,.78,.78);
+ const bgGlow=plane(scene,s.background,24,-1.99,1,true,s.mask);
+ const specs=[
+ ["cloud_wisp",6.0,-.7,10],["floating_island",1.7,-.4,20],["floating_island_large",2.4,-.2,25],
+ ["crystal_shard",2.2,3.1,60],["D03",.94,.85,50]];
+ for(const [n,w,z,order] of specs){
+  if(s.omit.includes(n))continue;
+  const g=new T.Group();scene.add(g);
+  const base=plane(g,n,w,0,order),glow=plane(g,n,w,.01,order+1,true,n+"_mask");
+  objects[n]={g,base,glow,z};
+ }
+
+ const ballGeo=new T.SphereGeometry(1,20,12);
+ const coreMat=new T.MeshBasicMaterial({color:0xfff8d3});materials.push(coreMat);
+ const core=new T.Mesh(ballGeo,coreMat);core.scale.setScalar(.22);core.renderOrder=55;scene.add(core);
+ const trail=Array.from({length:12},(_,i)=>{const m=new T.MeshBasicMaterial({color:0xffd34d,transparent:true,depthWrite:false,opacity:0});materials.push(m);const o=new T.Mesh(ballGeo,m);o.renderOrder=30+i;scene.add(o);return o});
+ const vm=new T.MeshBasicMaterial({color:0xfff8dd,transparent:true,depthTest:false,depthWrite:false,opacity:0});materials.push(vm);const veil=new T.Mesh(geometry,vm);veil.scale.set(2,2,1);veil.renderOrder=999;scene.add(veil);
+ function apply(f){
+  const t=f/30,p=f/179,a=2*Math.PI*p;
+  const speedCurve=v=>.16*v+.84*v*v;
+  const q=speedCurve(p);
+  const routes={"03_canyon":[[-3,-1.5],[-0.7,-2.4],[1.1,-0.1]],"04_corridor":[[1.1,-0.1],[3.3,1.8],[-0.5,1.1]],"07_sky_exit":[[-0.5,1.1],[-1.6,-1.2],[1.5,2.8]]};
+  const b=routes[name],u=1-q;
+  const point=v=>{const w=speedCurve(Math.max(0,Math.min(1,v))),j=1-w;return [j*j*b[0][0]+2*j*w*b[1][0]+w*w*b[2][0],j*j*b[0][1]+2*j*w*b[1][1]+w*w*b[2][1]]};
+  const x=u*u*b[0][0]+2*u*q*b[1][0]+q*q*b[2][0],y=u*u*b[0][1]+2*u*q*b[1][1]+q*q*b[2][1];
+  const vx=2*u*(b[1][0]-b[0][0])+2*q*(b[2][0]-b[1][0]),vy=2*u*(b[1][1]-b[0][1])+2*q*(b[2][1]-b[1][1]);
+  const heading=Math.atan2(vy,vx),pulse=Math.sin(Math.PI*p);
+  const cx=x*.65+.12*Math.sin(a),cy=y*.58+.15*Math.sin(a);
+  const cz=14.5-(name==="07_sky_exit"?2.4:1.8)*pulse;
+  camera.position.set(cx,cy,cz);camera.lookAt(cx,cy,0);
+  bg.position.set(0,0,-2);bgGlow.position.set(0,0,-1.99);
+  bgGlow.material.opacity=.045+.055*pulse;
+  const rise=name==="07_sky_exit"?2.3*p:0;
+  const poses={
+   D03:[x,y,0,1+.10*pulse,.24],
+   cloud_wisp:[cx-2.2-5.5*p,cy-2.7-rise*.55,.03*Math.sin(a),1.25,.05],
+   floating_island:[-5.6-2.4*p,1.5-rise,.04*Math.sin(a),1.05,.12],
+   floating_island_large:[5.5+2.4*p,1.5-rise,-.04*Math.sin(a),1.1,.12],
+   crystal_shard:[5.8-1.7*p,-2.4-1.9*p-.7*rise,a*.25,1+.45*p,.25]};
+  for(const [n,o] of Object.entries(objects)){
+   const [px,py,r,k,light]=poses[n];o.g.position.set(px,py,o.z);o.g.rotation.z=r;o.g.scale.setScalar(k);
+   o.base.material.opacity=n==="cloud_wisp"?.50:n==="D03"?.26:1;
+   o.glow.material.opacity=light;
+   if(n==="D03"){o.base.material.color.setRGB(1,.96,.8);o.glow.material.color.setRGB(1,.93,.50)}
+
+  }
+  core.position.set(x,y,.91);core.scale.setScalar(.20+.025*pulse);
+  for(let i=0;i<trail.length;i++){
+   const o=trail[i],lag=i+1,pa=point((f-lag+1)/179),pb=point((f-lag)/179),dx=pa[0]-pb[0],dy=pa[1]-pb[1],len=Math.hypot(dx,dy),fade=1-i/trail.length;
+   const thick=.10*fade+.014;o.visible=f>=lag&&len>1e-5;
+   o.position.set((pa[0]+pb[0])/2,(pa[1]+pb[1])/2,.90-.018*i);o.rotation.z=Math.atan2(dy,dx);o.scale.set(len*.65+thick*.25,thick,thick);o.material.opacity=.66*fade*fade;
+  }
+  const cutIn=name==="03_canyon"?0:Math.pow(Math.max(0,1-f/9),2)*.66;
+  const cutOut=name==="07_sky_exit"?0:Math.pow(Math.max(0,1-(179-f)/9),2)*.66;
+  veil.position.set(cx,cy,cz-1);veil.material.opacity=Math.max(cutIn,cutOut);veil.visible=veil.material.opacity>0;
+  scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);return {f,t,light:bgGlow.material.opacity};
+ }
+ function dispose(){ballGeo.dispose();geometry.dispose();materials.forEach(m=>m.dispose());textures.forEach(t=>t.dispose());scene.clear()}
+ return {scene,camera,apply,dispose,objects,bgGlow,counts:{textures:textures.size,materials:materials.length,objects:Object.keys(objects).length}};
+}
+
+const W=960,H=540,FPS=30,N=540,START=0,MAX_BYTES=48*1024*1024;
+const SCENES=['03_canyon','04_corridor','07_sky_exit'];
+const $=id=>document.getElementById(id),input=$("input"),go=$("go"),result=$("result"),stop=$("stop"),save=$("save"),preview=$("preview");
+let report={version:"GREEN_ADVENTURE_V30",status:"READY",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false},active=false,cancel=false,downloadURL=null;
+function show(){result.textContent=JSON.stringify(report,null,2)}
+function guard(){must(GENERATION_ALLOWED&&!cancel,"stopped");}
+function progress(label,n){$("progress").textContent=label+" "+n+"/"+N;$("bar").value=n;}
+function waitUI(){return new Promise(r=>setTimeout(r,0))}
+show();
+stop.onclick=()=>{cancel=true;stop.disabled=true};
+go.onclick=async()=>{
+ if(active)return;active=true;cancel=false;go.disabled=true;stop.disabled=false;input.disabled=true;
+ if(downloadURL){preview.pause();preview.removeAttribute("src");preview.load();URL.revokeObjectURL(downloadURL);downloadURL=null;}
+ save.hidden=true;preview.hidden=true;$("bar").value=0;
+ let art,gpu,world,rt,staging,output,finalized=false,mediaInput,deviceError=null,lost=false,uncaptured;
+ report={version:"GREEN_ADVENTURE_V30",status:"RUNNING",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false,stage:"input",submitted:0,decoded:0,audio:"none",width:W,height:H,fps:FPS,global_frames:[START,START+N-1]};
+ show();
+ try{
+ guard();const file=input.files[0];must(file&&file.size===27768711,"V27 JSON required");
+ art=await loadGreenArt(file,{sha256,hashBytes,guard});report.assets=Object.keys(art.images).length;guard();
+ report.stage="gpu";show();gpu=await gpuSetup();const {T,renderer,device}=gpu;
+ device.lost.then(()=>{lost=true});uncaptured=e=>{deviceError=e.error?.message||"GPU error"};device.addEventListener("uncapturederror",uncaptured);
+ report.backend="three-r180-webgpu";report.three_revision=T.REVISION;
+ must(SCENES.every(n=>art.scenes[n]),"scene list");report.scenes={};guard();
+ report.stage="encoder";show();const m=await deadline(import("https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm"),30000,"Mediabunny");
+ const target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});
+ const vs=new m.VideoSampleSource({codec:"avc",fullCodecString:"avc1.640028",bitrate:4500000,keyFrameInterval:1,latencyMode:"quality"});
+ output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,"encoder start");
+ // Existing V13 direct GPU texture-to-buffer path. Depth enabled for V14 3D scene.
+ rt=new T.RenderTarget(W,H,{format:T.RGBAFormat,type:T.UnsignedByteType,colorSpace:T.SRGBColorSpace,depthBuffer:true,stencilBuffer:false,samples:0,generateMipmaps:false});
+ const bytes=W*H*4;must(W*4%256===0,"row alignment");
+ staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ renderer.setRenderTarget(rt);report.stage="render";
+ const rawHashes=new Set();let repeated=0,previous=null;
+ for(let j=0;j<N;j++){
+  guard();must(!lost&&!deviceError,deviceError||"GPU lost");
+  const id=Math.floor(j/180),local=j%180;
+  if(local===0){if(world){await deadline(device.queue.onSubmittedWorkDone(),20000,"scene switch");world.dispose();world=null}world=buildAdventure(T,art,SCENES[id]);report.scenes[SCENES[id]]=world.counts;report.current_scene=SCENES[id];}
+  world.apply(local);
+  await deadline(renderer.renderAsync(world.scene,world.camera),20000,"scene render");
+  await deadline(device.queue.onSubmittedWorkDone(),20000,"GPU completion");
+  const tex=renderer.backend.get(rt.texture).texture;
+  must(tex&&["rgba8unorm","rgba8unorm-srgb"].includes(tex.format)&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"GPU target format");
+  const cmd=device.createCommandEncoder();
+  cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});device.queue.submit([cmd.finish()]);
+  try{
+   await deadline(staging.mapAsync(GPUMapMode.READ),20000,"GPU map");guard();
+   const pixels=new Uint8Array(staging.getMappedRange());must(pixels.length===bytes,"RGBA size");
+   const hash=await deadline(hashBytes(pixels),10000,"frame SHA");rawHashes.add(hash);if(hash===previous)repeated++;previous=hash;
+   const sample=new m.VideoSample(pixels,{format:"RGBA",codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});
+   try{await deadline(vs.add(sample,j%180===0?{keyFrame:true}:undefined),20000,"frame encode");}finally{sample.close()}
+   report.rendered=true;report.submitted=j+1;
+  }finally{if(staging.mapState==="mapped")staging.unmap()}
+  progress("描画・MP4化",j+1);if(j%10===0){show();await waitUI()}
+ }
+ must(rawHashes.size>1,"all frames identical");report.distinct_raw_frames=rawHashes.size;report.repeated_adjacent_frames=repeated;report.stage="finalize";show();
+ renderer.setRenderTarget(null);rt.dispose();rt=null;staging.destroy();staging=null;
+ await deadline(output.finalize(),45000,"MP4 finalize");finalized=true;guard();
+ must(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_BYTES,"MP4 size");
+ const blob=new Blob([target.buffer],{type:"video/mp4"});report.stage="verify";report.bytes=blob.size;report.sha256=await sha256(blob);show();
+ // Reuse V13 packet + full decoded frame checks. Record static intervals instead of applying another work's motion gate.
+ mediaInput=new m.Input({source:new m.BlobSource(blob),formats:m.ALL_FORMATS});
+ const track=await mediaInput.getPrimaryVideoTrack();must(track&&!(await mediaInput.getPrimaryAudioTrack()),"track mismatch");
+ must(await track.getCodec()==="avc"&&await track.getDisplayWidth()===W&&await track.getDisplayHeight()===H,"codec or dimensions");
+ const duration=await track.computeDuration(),first=await track.getFirstTimestamp();must(Math.abs(duration-N/FPS)<.005&&Math.abs(first)<.002,"duration / first PTS");
+ const seen=new Set();let packets=0;for await(const p of new m.EncodedPacketSink(track).packets(undefined,undefined,{verifyKeyPackets:true})){
+  guard();const n=Math.round((p.timestamp-first)*FPS);must(n>=0&&n<N&&!seen.has(n)&&Math.abs(p.timestamp-first-n/FPS)<.002&&Math.abs(p.duration-1/FPS)<.002,"packet PTS");
+  if(!packets)must(n===0&&p.type==="key","first keyframe");seen.add(n);packets++;
+ }
+ must(packets===N,"packet count");report.packets=packets;
+ const thumb=document.createElement("canvas");thumb.width=128;thumb.height=72;const ctx=thumb.getContext("2d",{willReadFrequently:true});must(ctx,"decode QA context");
+ let prev=null,minSD=Infinity,low=0;
+ for await(const f of new m.CanvasSink(track,{width:128,height:72,fit:"contain"}).canvases()){
+  guard();const n=report.decoded;must(n<N&&Math.abs(f.timestamp-first-n/FPS)<.002,"decoded PTS");
+  ctx.drawImage(f.canvas,0,0,128,72);const d=ctx.getImageData(0,0,128,72).data;let sum=0,sq=0,mad=0;
+  for(let k=0;k<d.length;k+=4){const x=(d[k]+d[k+1]+d[k+2])/3;sum+=x;sq+=x*x;if(prev)mad+=(Math.abs(d[k]-prev[k])+Math.abs(d[k+1]-prev[k+1])+Math.abs(d[k+2]-prev[k+2]))/3}
+  const count=d.length/4,mean=sum/count,sd=Math.sqrt(Math.max(0,sq/count-mean*mean));minSD=Math.min(minSD,sd);must(sd>2&&mean>5&&mean<250,"invalid decoded pixels at "+n);if(prev&&mad/count<.1)low++;prev=d;
+  report.decoded++;if(n%30===0){progress("全フレーム復号検査",n+1);show();await waitUI()}
+ }
+ must(report.decoded===N,"decoded count");
+ report.duration_s=duration;report.min_decoded_sd=minSD;report.low_motion_transitions=low;report.video_generated=true;report.status="PASS_TECH_REVIEW_REQUIRED";report.stage="complete";progress("完成",N);
+ downloadURL=URL.createObjectURL(blob);save.href=downloadURL;save.download="GREEN_ADVENTURE_V30_WEBGPU_REVIEW.mp4";save.hidden=false;save.textContent="完成MP4を保存";preview.src=downloadURL;preview.hidden=false;
+ }catch(e){report.status=cancel?"STOPPED":"FAIL";report.error=String(e.message||e)}
+ finally{
+  try{mediaInput?.dispose();if(output&&!finalized)await output.cancel?.()}catch(e){}
+  try{gpu?.renderer.setRenderTarget(null);if(staging?.mapState==="mapped")staging.unmap();staging?.destroy();rt?.dispose();world?.dispose();if(uncaptured)gpu?.device.removeEventListener("uncapturederror",uncaptured);gpu?.renderer.dispose();gpu?.device.destroy();art?.release()}catch(e){report.cleanup_error=String(e)}
+  active=false;go.disabled=false;stop.disabled=true;input.disabled=false;show();
+ }
+};
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const r=document.createRange();r.selectNodeContents(result);getSelection().removeAllRanges();getSelection().addRange(r)}};
+</script></html>
