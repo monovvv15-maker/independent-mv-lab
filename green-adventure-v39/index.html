@@ -1,0 +1,205 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; media-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>冒険世界 V39 同条件比較試写</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#15372c;background:#f2fff9}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #298a64;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>冒険世界 V39</h1><p>V38と同じ4場面・12秒。V30のWebGPU初期化・MP4化を継承し、同一素材の合成をGPU computeで行います。素材は端末内処理。Safariを前面に保ってください。</p><label>V39_MATCH_INPUT.jsonを選択 <input id="input" type="file" accept=".json,application/json"></label><br><button id="go">冒険試写・動画生成開始</button><button id="stop" disabled>停止</button><button id="copy">結果をコピー</button><p id="progress">未実行</p><progress id="bar" value="0" max="360" style="width:100%"></progress><p><a id="save" hidden>MP4を保存</a></p><video id="preview" hidden controls playsinline style="width:100%"></video><pre id="result"></pre><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script><script>const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+
+const PACK_SHA='af44a20f28ceb45b8f9917c755c8c68d4e5a5f990d1cb12d96fb70d32a36ae9e';
+const must=(b,m)=>{if(!b)throw Error(m)};
+async function loadGreenArt(file,{sha256,hashBytes,guard=()=>{}}={}){
+ must(await sha256(file)===PACK_SHA,'input SHA mismatch');
+ const p=JSON.parse(await file.text());
+ must(p.version==='GREEN_V39_V38_MATCH'&&p.width===960&&p.height===540&&p.fps===30&&p.frames_per_scene===90,'pack schema');
+ must(p.scenes.map(s=>s.id).join(',')==='C09,C12,O07,C07'&&p.scenes.reduce((n,s)=>n+s.layers.length,0)===12,'scene count');
+ const decode=async a=>{guard();const raw=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));must(raw.length===a.bytes&&raw.length===a.width*a.height*4&&await hashBytes(raw)===a.sha256,'asset SHA/size');return {width:a.width,height:a.height,raw};};
+ const scenes={};let count=0;
+ for(const s of p.scenes){const scene={id:s.id,original:await decode(s.original),base:await decode(s.base),layers:[]};count+=2;
+ for(const l of s.layers){const image=await decode(l.image),patch=l.base_patch?await decode(l.base_patch):null;count+=1+(patch?1:0);must(['island','crystal','light','flow_water','flow_cloud'].includes(l.kind),'layer kind');scene.layers.push({...l,image,patch});}
+ scenes[s.id]=scene;}
+ return {scenes,count,release(){for(const k of Object.keys(scenes))delete scenes[k]}};
+}
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// V13 existing Three r180 / WebGPURenderer init pattern; scene only, no encoder.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=false;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+
+
+const GENERATION_ALLOWED=true;
+// Scene-specific V38 matching compositor; V30 Three r180 device and MP4/QA code retained.
+// No new art, no substitution with the CPU rendered movie.
+const WGSL=`
+struct Params { t:f32, e:f32, k:f32, n:u32 }
+struct Layer { kind:i32,x:i32,y:i32,w:i32,h:i32,off:i32,patch:i32,pad:i32,dx:f32,dy:f32,pad2:f32,pad3:f32 }
+@group(0) @binding(0) var<storage,read> data:array<u32>;
+@group(0) @binding(1) var<storage,read> layers:array<Layer>;
+@group(0) @binding(2) var<uniform> p:Params;
+@group(0) @binding(3) var<storage,read_write> mid:array<u32>;
+@group(0) @binding(4) var<storage,read_write> outbuf:array<u32>;
+const W:i32=960; const H:i32=540; const PI:f32=3.141592653589793;
+fn pixel(off:i32,x:i32,y:i32,w:i32)->vec4f { return unpack4x8unorm(data[u32(off+y*w+x)]); }
+fn reflect101(v:i32,n:i32)->i32 { if(n<=1){return 0;} let period=2*n-2; let k=((v%period)+period)%period;return min(k,period-k); }
+fn tap(off:i32,x:i32,y:i32,w:i32,h:i32,mode:i32)->vec4f {
+ if(mode==1){return pixel(off,reflect101(x,w),reflect101(y,h),w);}
+ if(x<0||y<0||x>=w||y>=h){return vec4f(0.0);}
+ return pixel(off,x,y,w);
+}
+fn interp(off:i32,v:vec2f,w:i32,h:i32,mode:i32)->vec4f{
+ let q=vec2i(floor(v));let a=fract(v);
+ return mix(mix(tap(off,q.x,q.y,w,h,mode),tap(off,q.x+1,q.y,w,h,mode),a.x),mix(tap(off,q.x,q.y+1,w,h,mode),tap(off,q.x+1,q.y+1,w,h,mode),a.x),a.y);
+}
+@compute @workgroup_size(8,8)
+fn composite(@builtin(global_invocation_id) gid:vec3u){
+ let x=i32(gid.x);let y=i32(gid.y);if(x>=W||y>=H){return;}
+ let ix=y*W+x;var c=pixel(W*H,x,y,W).rgb;let orig=pixel(0,x,y,W).rgb;
+ for(var j:u32=0u;j<p.n;j=j+1u){
+  let l=layers[j];var local=vec2i(x-l.x,y-l.y);
+  if(l.kind==0){local-=vec2i(round(vec2f(l.dx,l.dy)*p.e));}
+  if(local.x<0||local.y<0||local.x>=l.w||local.y>=l.h){continue;}
+  let a=pixel(l.off,local.x,local.y,l.w);
+  if(l.kind==0){c=mix(c,a.rgb,a.a);}
+  else if(l.kind==1){c+=a.rgb*(0.30*sin(2.0*PI*p.t+f32(j)*0.4)*p.e);}
+  else if(l.kind==2){
+   let wave=(0.5+0.5*sin(2.0*PI*(p.t*2.0-f32(local.y)/f32(max(l.h,1))*0.8)+f32(j)*0.5))*p.e;
+   let q=vec2f(local)-vec2f(l.dx,l.dy)*a.a*wave;
+   let b=interp(l.off,q,l.w,l.h,1);c+=(b.rgb-a.rgb)*a.a;
+  }else{
+   let q=vec2f(local)-vec2f(l.dx,l.dy)*p.e;
+   let b=interp(l.off,q,l.w,l.h,0);let patch=pixel(l.patch,local.x,local.y,l.w).rgb;
+   c+=mix(patch,b.rgb,b.a)-orig;
+  }
+ }
+ mid[u32(ix)]=pack4x8unorm(vec4f(clamp(c,vec3f(0.0),vec3f(1.0)),1.0));
+}
+fn mt(x:i32,y:i32)->vec4f{return unpack4x8unorm(mid[u32(clamp(y,0,H-1)*W+clamp(x,0,W-1))]);}
+@compute @workgroup_size(8,8)
+fn zoom(@builtin(global_invocation_id) gid:vec3u){
+ let x=i32(gid.x);let y=i32(gid.y);if(x>=W||y>=H){return;}
+ let size=vec2f(f32(W),f32(H));
+ let v=(vec2f(f32(x),f32(y))-(size-size*p.k)*0.5)/p.k;
+ let q=vec2i(floor(v));let a=fract(v);
+ let c=mix(mix(mt(q.x,q.y),mt(q.x+1,q.y),a.x),mix(mt(q.x,q.y+1),mt(q.x+1,q.y+1),a.x),a.y);
+ outbuf[u32(y*W+x)]=pack4x8unorm(vec4f(c.rgb,1.0));
+}
+`;
+async function buildAdventure(device,s){
+ const parts=[s.original.raw,s.base.raw];let offset=960*540*2;
+ const desc=new ArrayBuffer(s.layers.length*48),dv=new DataView(desc);
+ for(let j=0;j<s.layers.length;j++){
+  const l=s.layers[j],o=j*48;const kind=l.kind==='island'?0:l.kind==='light'?1:l.kind.startsWith('flow')?2:3;
+  const im=l.image,off=offset;parts.push(im.raw);offset+=im.raw.length/4;let patch=0;
+  if(l.patch){must(l.patch.width===im.width&&l.patch.height===im.height,'patch dimensions');patch=offset;parts.push(l.patch.raw);offset+=l.patch.raw.length/4;}
+  [kind,l.xy[0],l.xy[1],im.width,im.height,off,patch,0].forEach((v,i)=>dv.setInt32(o+4*i,v,true));
+  dv.setFloat32(o+32,l.delta[0],true);dv.setFloat32(o+36,l.delta[1],true);
+ }
+ const data=new Uint8Array(offset*4);let n=0;for(const part of parts){data.set(part,n);n+=part.length;}
+ const mk=(size,usage)=>device.createBuffer({size,usage});
+ const S=GPUBufferUsage.STORAGE,C=GPUBufferUsage.COPY_DST,bytes=960*540*4;
+ const b0=mk(data.byteLength,S|C),b1=mk(desc.byteLength,S|C),b2=mk(16,GPUBufferUsage.UNIFORM|C),mid=mk(bytes,S),out=mk(bytes,S|GPUBufferUsage.COPY_SRC);
+ device.queue.writeBuffer(b0,0,data);device.queue.writeBuffer(b1,0,desc);
+ const buffers=[b0,b1,b2,mid,out];
+ try{
+ const mod=device.createShaderModule({code:WGSL});const info=await mod.getCompilationInfo();must(!info.messages.some(m=>m.type==='error'),info.messages.map(m=>m.message).join('; '));
+ const layout=device.createBindGroupLayout({entries:['read-only-storage','read-only-storage','uniform','storage','storage'].map((type,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}}))});
+ const pl=device.createPipelineLayout({bindGroupLayouts:[layout]});
+ const cp=await device.createComputePipelineAsync({layout:pl,compute:{module:mod,entryPoint:'composite'}});
+ const zp=await device.createComputePipelineAsync({layout:pl,compute:{module:mod,entryPoint:'zoom'}});
+ const bind=device.createBindGroup({layout,entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))});
+ return {counts:{layers:s.layers.length},encode(f,cmd,staging){
+ const t=f/89,params=new ArrayBuffer(16),v=new DataView(params);v.setFloat32(0,t,true);v.setFloat32(4,Math.sin(Math.PI*t)**2,true);v.setFloat32(8,1+.035*t,true);v.setUint32(12,s.layers.length,true);device.queue.writeBuffer(b2,0,params);
+ for(const pipe of [cp,zp]){const pass=cmd.beginComputePass();pass.setPipeline(pipe);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(120,68);pass.end();}
+ cmd.copyBufferToBuffer(out,0,staging,0,bytes);
+ },dispose(){buffers.forEach(b=>b.destroy())}};
+ }catch(e){buffers.forEach(b=>b.destroy());throw e;}
+}
+
+const W=960,H=540,FPS=30,N=360,START=0,MAX_BYTES=48*1024*1024;
+const SCENES=['C09','C12','O07','C07'];
+const $=id=>document.getElementById(id),input=$("input"),go=$("go"),result=$("result"),stop=$("stop"),save=$("save"),preview=$("preview");
+let report={version:"GREEN_ADVENTURE_V39",status:"READY",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false},active=false,cancel=false,downloadURL=null;
+function show(){result.textContent=JSON.stringify(report,null,2)}
+function guard(){must(GENERATION_ALLOWED&&!cancel,"stopped");}
+function progress(label,n){$("progress").textContent=label+" "+n+"/"+N;$("bar").value=n;}
+function waitUI(){return new Promise(r=>setTimeout(r,0))}
+show();
+stop.onclick=()=>{cancel=true;stop.disabled=true};
+go.onclick=async()=>{
+ if(active)return;active=true;cancel=false;go.disabled=true;stop.disabled=false;input.disabled=true;
+ if(downloadURL){preview.pause();preview.removeAttribute("src");preview.load();URL.revokeObjectURL(downloadURL);downloadURL=null;}
+ save.hidden=true;preview.hidden=true;$("bar").value=0;
+ let art,gpu,world,rt,staging,output,finalized=false,mediaInput,deviceError=null,lost=false,uncaptured;
+ report={version:"GREEN_ADVENTURE_V39",status:"RUNNING",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false,stage:"input",submitted:0,decoded:0,audio:"none",width:W,height:H,fps:FPS,global_frames:[START,START+N-1]};
+ show();
+ try{
+ guard();const file=input.files[0];must(file&&file.size===23370997,"V39 JSON required");
+ art=await loadGreenArt(file,{sha256,hashBytes,guard});report.assets=art.count;guard();
+ report.stage="gpu";show();gpu=await gpuSetup();const {T,renderer,device}=gpu;
+ device.lost.then(()=>{lost=true});uncaptured=e=>{deviceError=e.error?.message||"GPU error"};device.addEventListener("uncapturederror",uncaptured);
+ report.backend="three-r180-device-webgpu-compute";report.three_revision=T.REVISION;
+ must(SCENES.every(n=>art.scenes[n]),"scene list");report.scenes={};guard();
+ report.stage="encoder";show();const m=await deadline(import("https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm"),30000,"Mediabunny");
+ const target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});
+ const vs=new m.VideoSampleSource({codec:"avc",fullCodecString:"avc1.640028",bitrate:4500000,keyFrameInterval:1,latencyMode:"quality"});
+ output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,"encoder start");
+ // Existing V30 GPU readback, now from a scene-specific compute buffer.
+ const bytes=W*H*4;staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});report.stage="render";
+ const rawHashes=new Set();let repeated=0,previous=null;
+ for(let j=0;j<N;j++){
+  guard();must(!lost&&!deviceError,deviceError||"GPU lost");
+  const id=Math.floor(j/90),local=j%90;
+  if(local===0){if(world){await deadline(device.queue.onSubmittedWorkDone(),20000,"scene switch");world.dispose();world=null}world=await buildAdventure(device,art.scenes[SCENES[id]]);report.scenes[SCENES[id]]=world.counts;report.current_scene=SCENES[id];}
+  const cmd=device.createCommandEncoder();world.encode(local,cmd,staging);device.queue.submit([cmd.finish()]);
+  try{
+   await deadline(staging.mapAsync(GPUMapMode.READ),20000,"GPU map");guard();
+   const pixels=new Uint8Array(staging.getMappedRange());must(pixels.length===bytes,"RGBA size");
+   const hash=await deadline(hashBytes(pixels),10000,"frame SHA");rawHashes.add(hash);if(hash===previous)repeated++;previous=hash;
+   const sample=new m.VideoSample(pixels,{format:"RGBA",codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});
+   try{await deadline(vs.add(sample,j%90===0?{keyFrame:true}:undefined),20000,"frame encode");}finally{sample.close()}
+   report.rendered=true;report.submitted=j+1;
+  }finally{if(staging.mapState==="mapped")staging.unmap()}
+  progress("描画・MP4化",j+1);if(j%10===0){show();await waitUI()}
+ }
+ must(rawHashes.size>1,"all frames identical");report.distinct_raw_frames=rawHashes.size;report.repeated_adjacent_frames=repeated;report.stage="finalize";show();
+ staging.destroy();staging=null;
+ await deadline(output.finalize(),45000,"MP4 finalize");finalized=true;guard();
+ must(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_BYTES,"MP4 size");
+ const blob=new Blob([target.buffer],{type:"video/mp4"});report.stage="verify";report.bytes=blob.size;report.sha256=await sha256(blob);show();
+ // Reuse V13 packet + full decoded frame checks. Record static intervals instead of applying another work's motion gate.
+ mediaInput=new m.Input({source:new m.BlobSource(blob),formats:m.ALL_FORMATS});
+ const track=await mediaInput.getPrimaryVideoTrack();must(track&&!(await mediaInput.getPrimaryAudioTrack()),"track mismatch");
+ must(await track.getCodec()==="avc"&&await track.getDisplayWidth()===W&&await track.getDisplayHeight()===H,"codec or dimensions");
+ const duration=await track.computeDuration(),first=await track.getFirstTimestamp();must(Math.abs(duration-N/FPS)<.005&&Math.abs(first)<.002,"duration / first PTS");
+ const seen=new Set();let packets=0;for await(const p of new m.EncodedPacketSink(track).packets(undefined,undefined,{verifyKeyPackets:true})){
+  guard();const n=Math.round((p.timestamp-first)*FPS);must(n>=0&&n<N&&!seen.has(n)&&Math.abs(p.timestamp-first-n/FPS)<.002&&Math.abs(p.duration-1/FPS)<.002,"packet PTS");
+  if(!packets)must(n===0&&p.type==="key","first keyframe");seen.add(n);packets++;
+ }
+ must(packets===N,"packet count");report.packets=packets;
+ const thumb=document.createElement("canvas");thumb.width=128;thumb.height=72;const ctx=thumb.getContext("2d",{willReadFrequently:true});must(ctx,"decode QA context");
+ let prev=null,minSD=Infinity,low=0;
+ for await(const f of new m.CanvasSink(track,{width:128,height:72,fit:"contain"}).canvases()){
+  guard();const n=report.decoded;must(n<N&&Math.abs(f.timestamp-first-n/FPS)<.002,"decoded PTS");
+  ctx.drawImage(f.canvas,0,0,128,72);const d=ctx.getImageData(0,0,128,72).data;let sum=0,sq=0,mad=0;
+  for(let k=0;k<d.length;k+=4){const x=(d[k]+d[k+1]+d[k+2])/3;sum+=x;sq+=x*x;if(prev)mad+=(Math.abs(d[k]-prev[k])+Math.abs(d[k+1]-prev[k+1])+Math.abs(d[k+2]-prev[k+2]))/3}
+  const count=d.length/4,mean=sum/count,sd=Math.sqrt(Math.max(0,sq/count-mean*mean));minSD=Math.min(minSD,sd);must(sd>2&&mean>5&&mean<250,"invalid decoded pixels at "+n);if(prev&&mad/count<.1)low++;prev=d;
+  report.decoded++;if(n%30===0){progress("全フレーム復号検査",n+1);show();await waitUI()}
+ }
+ must(report.decoded===N,"decoded count");
+ report.duration_s=duration;report.min_decoded_sd=minSD;report.low_motion_transitions=low;report.video_generated=true;report.status="PASS_TECH_REVIEW_REQUIRED";report.stage="complete";progress("完成",N);
+ downloadURL=URL.createObjectURL(blob);save.href=downloadURL;save.download="GREEN_ADVENTURE_V39_WEBGPU_REVIEW.mp4";save.hidden=false;save.textContent="完成MP4を保存";preview.src=downloadURL;preview.hidden=false;
+ }catch(e){report.status=cancel?"STOPPED":"FAIL";report.error=String(e.message||e)}
+ finally{
+  try{mediaInput?.dispose();if(output&&!finalized)await output.cancel?.()}catch(e){}
+  try{gpu?.renderer.setRenderTarget(null);if(staging?.mapState==="mapped")staging.unmap();staging?.destroy();rt?.dispose();world?.dispose();if(uncaptured)gpu?.device.removeEventListener("uncapturederror",uncaptured);gpu?.renderer.dispose();gpu?.device.destroy();art?.release()}catch(e){report.cleanup_error=String(e)}
+  active=false;go.disabled=false;stop.disabled=true;input.disabled=false;show();
+ }
+};
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const r=document.createRange();r.selectNodeContents(result);getSelection().removeAllRanges();getSelection().addRange(r)}};
+</script></html>
