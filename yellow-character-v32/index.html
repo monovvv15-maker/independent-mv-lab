@@ -1,0 +1,102 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; img-src blob: data:; media-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>スイレモ V32 実描画検査</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#332633;background:#fffbea}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #b99c38;border-radius:10px;background:white;color:inherit}pre{font:13px monospace;white-space:pre-wrap;overflow-wrap:anywhere}button:disabled{opacity:.5}</style>
+<h1>キャラモーション V32</h1><p>既存素材の実描画・無音MP4試験。全身原画と骨格は別の動作です。素材は端末内だけで使用。</p><input id="file" type="file" accept=".json,application/json"><button id="check">素材・動作を検査</button><button id="gpu" disabled>WebGPU接続検査</button><p><select id="mode"><option value="art">全身原画＋3D床（2.8秒）</option><option value="bone">3D骨格診断（5.5秒）</option></select></p><button id="play" disabled>実描画・動作検査</button><button id="export" disabled>短尺MP4生成</button><button id="stop" disabled>停止</button><div id="stage"></div><video id="preview" controls playsinline hidden style="max-width:100%"></video><p><a id="save" hidden>MP4を保存</a></p><pre id="out">入力待ち</pre>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js"}}</script>
+<script type="module">
+const GENERATION_ALLOWED=false; // V31 input schema only; V32 video button enables local review.
+const INPUT_SHA="0bcf13cf3aab4d8f43e6a2eede63072ec2815f85c4559a0a2e4c6645c5504d69";
+const must=(v,m)=>{if(!v)throw Error(m)};
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// Existing pink-micro-v14 WebGPU setup (blob cc2f26d39cc0df8c507b0d2983269db9a70165e4), unchanged.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=true;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+const $=id=>document.getElementById(id);let data=null,images={};
+const report=(v)=>{$('out').textContent=JSON.stringify(v,null,2)};
+const disposeImages=()=>{Object.values(images).forEach(i=>i.close());images={};};
+async function readAsset(a){const b=Uint8Array.from(atob(a.base64),c=>c.charCodeAt(0));must(b.length===a.bytes&&await sha(b)===a.sha256,'asset SHA mismatch');const img=await createImageBitmap(new Blob([b],{type:'image/png'}));if(img.width!==a.width||img.height!==a.height){img.close();throw Error('image size mismatch')}return img;}
+async function validate(file){must(file&&file.size<10*1024*1024,'select input JSON');const b=await file.arrayBuffer();must(await sha(b)===INPUT_SHA,'input SHA mismatch');const p=JSON.parse(new TextDecoder().decode(b));must(p.schema==='suilemo-hybrid-v30'&&p.generation_allowed===false,'schema');must(p.original.sha256==='679e29110eec3bf94217528449a959931caa72b41b04521c90a2ccbbb1a107bf','original SHA');images.reference=await readAsset(p.original);must(images.reference.width===512&&images.reference.height===850,'original dimensions');const names=Object.keys(p.poses);must(names.length===20,'20 poses');for(const n of names){images[n]=await readAsset(p.poses[n]);must(images[n].width===480&&images[n].height===480,'pose dimensions')};must(p.pose_fps===30&&p.pose_frames.length===84&&p.pose_frames.every(n=>names.includes(n)),'pose cue mismatch');const m=p.motion;must(m.bones.length===22&&new Set(m.bones).size===22&&m.parents.length===22&&m.frames.length===165&&m.fps===30,'bone counts');must(m.frames.every((f,i)=>f.frame===i+1&&Number.isFinite(f.mouth_mix)&&f.world_matrices_column_major.length===22&&f.world_matrices_column_major.every(a=>a.length===16&&a.every(Number.isFinite))),'matrix invalid');return p;}
+// Separate source clocks. No image warping, no automatic retargeting, no renderer.render().
+function connectScene(T,p){const scene=new T.Scene();const camera=new T.OrthographicCamera(-1,1,1,-1,.01,20);camera.position.set(0,0,5);camera.lookAt(0,0,0);const planeGeo=new T.PlaneGeometry(1,1);const uv=planeGeo.attributes.uv;for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));const textures={};for(const n of Object.keys(p.poses)){const t=new T.Texture(images[n]);t.flipY=false;t.colorSpace=T.SRGBColorSpace;t.needsUpdate=true;textures[n]=t;}const mat=new T.MeshBasicMaterial({map:textures[p.pose_frames[0]],transparent:true,depthWrite:false,alphaTest:.025,side:T.DoubleSide});const art=new T.Mesh(planeGeo,mat);art.position.set(0,0,.1);scene.add(art);const floorGeo=new T.PlaneGeometry(2,2),floorMat=new T.MeshStandardMaterial({color:0xdddddd});const floor=new T.Mesh(floorGeo,floorMat);floor.rotation.x=-Math.PI/2;floor.position.y=-.5;scene.add(floor);const bones=p.motion.bones.map(n=>{const b=new T.Object3D();b.name=n;b.matrixAutoUpdate=false;scene.add(b);return b});const basis=new T.Matrix4().makeRotationX(-Math.PI/2);const inv=basis.clone().invert();let tested=0;
+for(const f of p.motion.frames){f.world_matrices_column_major.forEach((arr,i)=>{bones[i].matrix.copy(basis).multiply(new T.Matrix4().fromArray(arr)).multiply(inv)});scene.updateMatrixWorld(true);for(const b of bones){must(b.matrixWorld.elements.every(Number.isFinite),'matrix world invalid');tested++;}}
+for(const n of p.pose_frames){mat.map=textures[n];must(mat.map===textures[n],'pose assignment');}mat.map=textures[p.pose_frames[0]]; // Separate clocks; no pose/bone time alignment claimed.
+return {scene,camera,tested,art,floor,mat,textures,bones,basis,inv,dispose:()=>{Object.values(textures).forEach(x=>x.dispose());mat.dispose();planeGeo.dispose();floorMat.dispose();floorGeo.dispose()}};}
+$('check').onclick=async()=>{ $('check').disabled=true;$('gpu').disabled=true;disposeImages();data=null;try{data=await validate($('file').files[0]);report({status:'INPUT_PASS',original_sha:'PASS',poses:20,pose_frames:84,bones:22,bone_frames:165,bone_matrices:3630,secure_context:isSecureContext,webgpu_available:!!navigator.gpu,rendered:false,generation_allowed:GENERATION_ALLOWED});$('gpu').disabled=false;}catch(e){disposeImages();report({status:'INPUT_FAIL',error:String(e),rendered:false});}finally{$('check').disabled=false;}};
+$('gpu').onclick=async()=>{if(!data)return;$('gpu').disabled=true;$('check').disabled=true;let g=null,c=null;try{g=await gpuSetup();c=connectScene(g.T,data);report({status:'WEBGPU_SCENE_PREFLIGHT_PASS',backend:'three-r180-webgpu',device:true,pose_frames:84,bone_matrices:c.tested,rendered:false,generation_allowed:false,texture_upload:'UNVERIFIED',visual_quality:'UNVERIFIED',note:'Scene objects connected; no draw or encoding.'});}catch(e){report({status:'WEBGPU_HOLD',error:String(e),rendered:false});}finally{c?.dispose();g?.renderer.dispose();$('check').disabled=false;$('gpu').disabled=false;}};
+
+const W=480,H=480,FPS=30;
+let busy=false,stopping=false,saveURL=null;
+const yieldUI=()=>new Promise(r=>requestAnimationFrame(r));
+function lock(v){busy=v;for(const id of ['file','check','gpu','mode','play','export'])$(id).disabled=v||(['gpu','play','export'].includes(id)&&!data);$('stop').disabled=!v;}
+function guard(){must(!stopping,'STOPPED');must(!document.hidden,'画面を開いたままにしてください');}
+function makeReview(T,p,mode){
+ const c=connectScene(T,p),{scene,camera,art,floor,mat,textures,bones,basis,inv}=c;
+ scene.background=new T.Color(0xf5f1e8);scene.add(new T.HemisphereLight(0xffffff,0x777777,2));const light=new T.DirectionalLight(0xffffff,2);light.position.set(2,4,5);scene.add(light);
+ camera.position.set(0,.32,5);camera.lookAt(0,0,0);
+ let geo,material,jointGeo,jointMat,pts=[];
+ if(mode==='bone'){
+  art.visible=false;floor.visible=false;
+  const box=new T.Box3();for(const f of p.motion.frames)for(const a of f.world_matrices_column_major)box.expandByPoint(new T.Vector3(a[12],a[14],-a[13]));
+  const center=box.getCenter(new T.Vector3()),size=box.getSize(new T.Vector3()),span=Math.max(size.x,size.y,size.z,.01)*.8;
+  camera.left=-span;camera.right=span;camera.top=span;camera.bottom=-span;camera.position.copy(center).add(new T.Vector3(2,1,4));camera.lookAt(center);camera.updateProjectionMatrix();
+  geo=new T.BufferGeometry();geo.setAttribute('position',new T.BufferAttribute(new Float32Array(21*6),3));material=new T.LineBasicMaterial({color:0x735300});const lines=new T.LineSegments(geo,material);lines.frustumCulled=false;scene.add(lines);
+  jointGeo=new T.SphereGeometry(span*.018,8,6);jointMat=new T.MeshBasicMaterial({color:0xe5aa10});pts=p.motion.bones.map(()=>{const q=new T.Mesh(jointGeo,jointMat);scene.add(q);return q;});
+ }
+ const N=mode==='bone'?p.motion.frames.length:p.pose_frames.length;
+ function frame(n){must(Number.isInteger(n)&&n>=0&&n<N,'frame index');
+  if(mode==='art'){mat.map=textures[p.pose_frames[n]];return;}
+  p.motion.frames[n].world_matrices_column_major.forEach((a,i)=>bones[i].matrix.copy(basis).multiply(new T.Matrix4().fromArray(a)).multiply(inv));scene.updateMatrixWorld(true);
+  pts.forEach((q,i)=>q.position.setFromMatrixPosition(bones[i].matrixWorld));
+  const a=geo.attributes.position;let j=0;for(let i=0;i<p.motion.parents.length;i++){const parent=p.motion.parents[i];if(parent===null)continue;const k=p.motion.bones.indexOf(parent);must(k>=0,'parent');for(const v of [pts[k].position,pts[i].position])a.setXYZ(j++,v.x,v.y,v.z);}must(j===42,'bone edge count');a.needsUpdate=true;
+ }
+ return {scene,camera,N,frame,dispose(){geo?.dispose();material?.dispose();jointGeo?.dispose();jointMat?.dispose();c.dispose();}};
+}
+async function review(encode){
+ if(busy||!data)return;stopping=false;lock(true);
+ const mode=$('mode').value;let g,c,output,mediaInput,done=false,lost=false,err;
+ const r={version:'V32',mode,status:'RUNNING',rendered:false,texture_upload:'UNVERIFIED',video_generated:false,submitted:0,decoded:0,visual_quality:'UNVERIFIED',source_sync:'NOT_RETARGETED'};
+ try{
+  guard();if(saveURL){$('preview').pause();$('preview').removeAttribute('src');$('preview').load();URL.revokeObjectURL(saveURL);saveURL=null;}$('save').hidden=true;$('preview').hidden=true;
+  g=await gpuSetup();const {T,renderer,device}=g;device.lost.then(()=>{lost=true});device.addEventListener('uncapturederror',e=>{err=e.error?.message||'GPU error'});
+  renderer.setSize(W,H,false);const canvas=renderer.domElement;canvas.style.cssText='width:100%;max-width:480px;display:block';$('stage').replaceChildren(canvas);
+  c=makeReview(T,data,mode);r.frames=c.N;r.fps=FPS;r.backend='three-r180-webgpu';report(r);
+  const cap=document.createElement('canvas');cap.width=W;cap.height=H;const ctx=cap.getContext('2d',{willReadFrequently:true});must(ctx,'capture context');
+  let m,target,vs;if(encode){must(typeof VideoEncoder!=='undefined'&&typeof VideoDecoder!=='undefined','WebCodecs unavailable');m=await deadline(import('https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm'),30000,'Mediabunny');target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});vs=new m.VideoSampleSource({codec:'avc',fullCodecString:'avc1.42001f',bitrate:1800000,keyFrameInterval:1,latencyMode:'quality'});output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,'encoder start');}
+  const hashes=new Set(),start=performance.now();
+  for(let j=0;j<c.N;j++){
+   guard();must(!lost&&!err,err||'GPU lost');c.frame(j);renderer.render(c.scene,c.camera);ctx.drawImage(canvas,0,0,W,H);await deadline(device.queue.onSubmittedWorkDone(),15000,'GPU completion');must(!lost&&!err,err||'GPU lost');
+   const pixels=ctx.getImageData(0,0,W,H).data;let lo=255,hi=0;for(let k=0;k<pixels.length;k+=4){const v=(pixels[k]+pixels[k+1]+pixels[k+2])/3;lo=Math.min(lo,v);hi=Math.max(hi,v);}must(hi-lo>15,'blank or flat capture');
+   hashes.add(await sha(pixels));r.rendered=true;r.submitted=j+1;
+   if(encode){const sample=new m.VideoSample(new Uint8Array(pixels.buffer,pixels.byteOffset,pixels.byteLength),{format:'RGBA',codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});try{await deadline(vs.add(sample,j===0?{keyFrame:true}:undefined),20000,'frame encode');}finally{sample.close();}}
+   if(j%10===0){r.distinct_frames=hashes.size;report(r);}if(!encode){const wait=(j+1)*1000/FPS-(performance.now()-start);if(wait>0)await new Promise(x=>setTimeout(x,wait));}await yieldUI();
+  }
+  must(hashes.size>1,'all captures identical');r.distinct_frames=hashes.size;r.elapsed_s=(performance.now()-start)/1000;r.texture_upload=mode==='art'?'DRAW_CAPTURE_OBSERVED_NOT_PIXEL_IDENTITY':'NOT_APPLICABLE';
+  if(encode){await deadline(output.finalize(),45000,'MP4 finalize');done=true;guard();must(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<25*1024*1024,'MP4 size');const blob=new Blob([target.buffer],{type:'video/mp4'});r.bytes=blob.size;r.sha256=await sha(target.buffer);
+   mediaInput=new m.Input({source:new m.BlobSource(blob),formats:m.ALL_FORMATS});const tr=await mediaInput.getPrimaryVideoTrack();must(tr&&!(await mediaInput.getPrimaryAudioTrack()),'track mismatch');must(await tr.getCodec()==='avc'&&await tr.getDisplayWidth()===W&&await tr.getDisplayHeight()===H,'codec/dimensions');
+   const dur=await tr.computeDuration(),t0=await tr.getFirstTimestamp();must(Math.abs(dur-c.N/FPS)<.005&&Math.abs(t0)<.002,'duration/PTS');const seen=new Set();let count=0;
+   for await(const p of new m.EncodedPacketSink(tr).packets(undefined,undefined,{verifyKeyPackets:true})){guard();const i=Math.round((p.timestamp-t0)*FPS);must(i>=0&&i<c.N&&!seen.has(i)&&Math.abs(p.timestamp-t0-i/FPS)<.002&&Math.abs(p.duration-1/FPS)<.002,'packet PTS');if(!count)must(i===0&&p.type==='key','first keyframe');seen.add(i);count++;}
+   must(count===c.N,'packet count');r.packets=count;
+   for await(const q of new m.CanvasSink(tr,{width:120,height:120,fit:'contain'}).canvases()){guard();must(Math.abs(q.timestamp-t0-r.decoded/FPS)<.002,'decoded PTS');r.decoded++;if(r.decoded%15===0){report(r);await yieldUI();}}
+   must(r.decoded===c.N,'decoded count');r.duration_s=dur;r.video_generated=true;saveURL=URL.createObjectURL(blob);$('save').href=saveURL;$('save').download='SUILEMO_V32_'+mode+'.mp4';$('save').hidden=false;$('preview').src=saveURL;$('preview').hidden=false;
+  }
+  r.status=encode?'MP4_TECH_PASS_REVIEW_REQUIRED':'DRAW_CAPTURE_PASS_REVIEW_REQUIRED';
+ }catch(e){r.status=stopping?'STOPPED':'HOLD';r.error=String(e.message||e);}
+ finally{try{mediaInput?.dispose();if(output&&!done)await output.cancel?.();}catch(e){r.cleanup_error=String(e);}try{c?.dispose();g?.renderer.dispose();}catch(e){r.cleanup_error=String(e);}lock(false);report(r);}
+}
+$('play').onclick=()=>review(false);$('export').onclick=()=>review(true);$('stop').onclick=()=>{stopping=true;};$('file').onchange=()=>{data=null;disposeImages();lock(false);report({status:'INPUT_PENDING'});};
+const v31Check=$('check').onclick;$('check').onclick=async()=>{if(busy)return;lock(true);try{await v31Check();}finally{lock(false);}};
+const v31GPU=$('gpu').onclick;$('gpu').onclick=async()=>{if(busy)return;lock(true);try{await v31GPU();}finally{lock(false);}};
+lock(false);
+
+</script></html>
