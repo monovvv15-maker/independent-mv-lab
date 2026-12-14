@@ -1,0 +1,189 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; media-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>冒険世界 V51 WebGPU別版試写</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#15372c;background:#f2fff9}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #298a64;border-radius:10px;background:white;color:inherit}pre{font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px}</style><h1>冒険世界 V51</h1><p>7場面・1337FのWebGPU別版比較。端末内処理・無音試写。正式HOLDは解除しません。Safariを前面に保ってください。</p><label>V51専用入力JSONを選択 <input id="input" type="file" accept=".json,application/json"></label><br><button id="go">冒険試写・動画生成開始</button><button id="stop" disabled>停止</button><button id="copy">結果をコピー</button><p id="progress">未実行</p><progress id="bar" value="0" max="1337" style="width:100%"></progress><p><a id="save" hidden>MP4を保存</a></p><video id="preview" hidden controls playsinline style="width:100%"></video><pre id="result"></pre><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script><script>const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
+
+const PACK_SHA='b895836c02597636cfcc87c9f3bf0d15addd741c3473dadbd4b7a1e75078c081';
+const must=(b,m)=>{if(!b)throw Error(m)};
+async function loadGreenArt(file,{sha256,hashBytes,guard=()=>{},decode=globalThis.createImageBitmap}={}){
+ must(typeof sha256==='function'&&typeof hashBytes==='function'&&typeof decode==='function','host input helpers required');
+ must(await sha256(file)===PACK_SHA,'Green pack SHA mismatch');
+ const p=JSON.parse(await file.text());
+ must(p.version==='GREEN_ADVENTURE_V51_GPU_INPUT'&&p.generation_allowed===false,'pack schema/lock');
+ must(Object.keys(p.assets).length===26&&Object.keys(p.scenes).length===7&&p.pose_frames===1337&&p.frames.length===1337&&p.lyric_rows.length===84,'pack asset/cue count');
+ const images={};
+ try {for(const [name,a] of Object.entries(p.assets)){guard();const raw=Uint8Array.from(atob(a.base64),x=>x.charCodeAt(0));must(raw.length===a.bytes&&await hashBytes(raw)===a.sha256,'asset SHA '+name);const im=await decode(new Blob([raw],{type:'image/png'}));images[name]=im;must(im.width===a.size[0]&&im.height===a.size[1],'asset size '+name);}
+ const expected=[[4088,4400],[4857,5160],[5160,5700],[6228,6410]].flatMap(([a,b])=>Array.from({length:b-a},(_,i)=>a+i));must(expected.every((f,i)=>p.frames[i]===f),'frame mapping');const shotMap=new Map();for(const [n,s] of Object.entries(p.scenes))for(const [f,x,y] of s.route){must(Number.isFinite(x)&&Number.isFinite(y)&&!shotMap.has(f),'route mapping');shotMap.set(f,n)}must(shotMap.size===1337&&expected.every(f=>shotMap.has(f)),'route coverage');return {images,scenes:p.scenes,frames:p.frames,shotMap,pose_frames:p.pose_frames,release(){Object.values(images).forEach(im=>im.close?.())}};
+ }catch(e){Object.values(images).forEach(im=>im.close?.());throw e;}
+}
+
+
+
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// V13 existing Three r180 / WebGPURenderer init pattern; scene only, no encoder.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=false;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+
+
+const GENERATION_ALLOWED=true;
+function buildAdventure(T,art,name){
+ const s=art.scenes[name];must(s&&s.route.length,'scene missing');
+ const scene=new T.Scene();scene.background=new T.Color(0x06161b);
+ const camera=new T.PerspectiveCamera(33.4,16/9,.1,100);camera.position.set(0,0,15);camera.lookAt(0,0,0);
+ const geometries=[],materials=[],textures=new Map(),route=s.route;
+ const geo=g=>(geometries.push(g),g),mat=m=>(materials.push(m),m);
+ const flat=geo(new T.PlaneGeometry(1,1));const uv=flat.attributes.uv;for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));uv.needsUpdate=true;
+ function tex(n,mask=false){const k=n+':'+mask;if(!textures.has(k)){must(art.images[n],'missing '+n);const t=new T.Texture(art.images[n]);t.flipY=false;t.colorSpace=mask?T.NoColorSpace:T.SRGBColorSpace;t.needsUpdate=true;textures.set(k,t)}return textures.get(k)}
+ function height(z){return 2*(15-z)*Math.tan(camera.fov*Math.PI/360)}
+ function project(px,py,z){const h=height(z);return new T.Vector3((px/960-.5)*h*16/9,(.5-py/540)*h,z)}
+ function plate(n,z,opts={}){const m=mat(new T.MeshBasicMaterial({map:tex(n),side:T.DoubleSide,...opts}));const o=new T.Mesh(flat,m);o.position.z=z;let h=height(z);o.scale.set(h*16/9,h,1);scene.add(o);return o}
+ const awake=name==='AWAKE',final=name==='C07';
+ let bg,fg,light;
+ if(awake){scene.background=tex(s.background)}
+ else {bg=plate(s.background,-6);if(s.foreground){fg=plate(s.foreground,3,{transparent:true,alphaTest:.42,depthWrite:true});fg.renderOrder=6}if(s.mask){light=plate(s.background,-5.98,{alphaMap:tex(s.mask,true),transparent:true,blending:T.AdditiveBlending,depthWrite:false,opacity:0});light.renderOrder=1}}
+ const palette=[0x41f0a7,0xffda4d,0xff73c4];
+ const coreGeo=geo(new T.SphereGeometry(1,32,20));const coreMat=mat(new T.MeshBasicMaterial({color:0xfff2bf}));const core=new T.Mesh(coreGeo,coreMat);scene.add(core);
+ const glowMat=mat(new T.MeshBasicMaterial({map:tex('D03'),transparent:true,depthWrite:false,blending:T.AdditiveBlending,opacity:.65,color:0xffdd88,side:T.DoubleSide}));
+ const halo=new T.Mesh(flat,glowMat);scene.add(halo);
+ const torGeo=geo(new T.TorusGeometry(1,.025,10,96));
+ function ring(color){let m=mat(new T.MeshBasicMaterial({color,transparent:true,depthWrite:true,opacity:.8}));let o=new T.Mesh(torGeo,m);scene.add(o);return o}
+ const rings=Array.from({length:3},(_,i)=>ring(palette[i]));
+ const orbitTex=['B01','B02','B03'].map(n=>{let m=mat(new T.MeshBasicMaterial({map:tex(n),transparent:true,alphaTest:.03,depthWrite:true,side:T.DoubleSide,opacity:.9}));let o=new T.Mesh(flat,m);let ar=art.images[n].width/art.images[n].height;o.scale.set(.94,.94/ar,1);scene.add(o);return o});
+ const tails=Array.from({length:16},(_,i)=>{let m=mat(new T.MeshBasicMaterial({color:0xffd768,transparent:true,opacity:.5*(1-i/16),depthWrite:false}));let o=new T.Mesh(coreGeo,m);scene.add(o);return o});
+ const bridgePaths=[[[563,310],[568,250],[568,180],[570,90]],[[563,310],[495,294],[400,263],[350,231]],[[563,310],[644,296],[713,305],[800,318]],[[570,90],[475,65],[370,69],[250,95]],[[350,231],[270,188],[180,135]],[[800,318],[851,280],[920,220]]];
+ function arcPath(p,t){const u=Math.max(0,Math.min(1,t))*(p.length-1),i=Math.min(p.length-2,Math.floor(u)),r=u-i;return [p[i][0]*(1-r)+p[i+1][0]*r,p[i][1]*(1-r)+p[i+1][1]*r]}
+ const bridge=bridgePaths.map((p,i)=>Array.from({length:8},(_,j)=>{let m=mat(new T.MeshBasicMaterial({color:palette[i%3],transparent:true,opacity:0,depthWrite:false}));let o=new T.Mesh(coreGeo,m);scene.add(o);return o}));
+ const clamp=x=>Math.max(0,Math.min(1,x)),smooth=x=>{x=clamp(x);return x*x*(3-2*x)};
+ function pose(i){i=Math.max(0,Math.min(route.length-1,i));const [f,x,y]=route[i],u=i/Math.max(1,route.length-1);let z=name==='O06'?5-8*u:name==='O07'?-3+5*u:name==='C11'?5-7*u:name==='O09'?2-4*u:0;return project(x,y,z)}
+ // Tunnel rings are new depth placements of existing ring motif, not verified isolated painted arch geometry.
+ const gateIndices=[.24,.51,.78].map(x=>Math.round(x*(route.length-1)));
+ function apply(i){const g=route[i][0],u=i/Math.max(1,route.length-1),t=g/30;const p=pose(i);
+ camera.position.set(0,0,15);camera.lookAt(0,0,0);
+ core.visible=!s.baked_electron;halo.visible=core.visible;core.position.copy(p);let r=name==='O06'?.25:name==='O07'?.20:.22;core.scale.setScalar(r);halo.position.copy(p);halo.position.z+=.03;halo.scale.set(r*5,r*5*art.images.D03.height/art.images.D03.width,1);halo.quaternion.copy(camera.quaternion);
+ if(light)light.material.opacity=.035+.12*smooth(u);
+ rings.forEach(o=>o.visible=false);orbitTex.forEach(o=>o.visible=false);bridge.flat().forEach(o=>o.visible=false);
+ tails.forEach((o,j)=>{o.visible=!awake&&!final&&!s.baked_electron&&i>j*2+2;o.position.copy(pose(i-2-j*2));o.scale.setScalar(.10*(1-j/17));});
+ if(name==='O06'){
+  rings.forEach((o,j)=>{o.visible=true;o.position.copy(pose(gateIndices[j]));o.rotation.set(0,0,0);o.scale.setScalar(.65+j*.09);o.material.color.setHex(0xffd27a);o.material.opacity=.34+.35*smooth((i-gateIndices[j])/14)});
+ }
+ if(awake){
+  const gather=smooth((g-5415)/94),first=smooth((g-5509)/12),second=smooth((g-5532)/24);
+  const theta=.35*Math.sin(u*Math.PI)+u*1.05;camera.position.set(15*Math.sin(theta),2.5*Math.sin(u*Math.PI),15*Math.cos(theta));camera.lookAt(0,0,0);
+  core.position.set(0,0,0);core.scale.setScalar(.48+.18*gather+.15*first);halo.position.copy(core.position).add(new T.Vector3(0,0,.05));halo.scale.set(2.6,2.6*art.images.D03.height/art.images.D03.width,1);halo.quaternion.copy(camera.quaternion);
+  rings.forEach((o,j)=>{o.visible=true;o.position.set(0,0,0);o.material.color.setHex(palette[j]);o.rotation.set(.35+j*.75+(j%2?-.8:1)*u*3,.55*j+u*(1+j*.25),u*2+j*.9);o.scale.setScalar(2.6-.9*gather+1.25*first+2.1*second);o.material.opacity=.70+.16*first});
+  orbitTex.forEach((o,j)=>{o.visible=true;const a=u*(3+j)*Math.PI*2+j*Math.PI*2/3;const radius=3.6-1.8*gather+1.8*first+2.1*second;o.position.set(radius*Math.cos(a),.8*Math.sin(a*1.3+j),radius*Math.sin(a));o.quaternion.copy(camera.quaternion)});
+ }
+ if(final){
+  const age=g-6252,first=smooth(age/12),second=smooth((age-24)/24);core.position.copy(project(563,310,1));core.scale.setScalar(.26+.12*first);
+  halo.position.copy(core.position);halo.position.z+=.04;halo.scale.setScalar(1.1+.35*first);halo.quaternion.copy(camera.quaternion);
+  rings.forEach((o,j)=>{o.visible=age>=0&&(j===0||age>=24);o.position.copy(core.position);o.material.color.setHex(palette[j]);o.rotation.set(j*.85+u*.36,j*.77+u*.55,j*.8+u);o.scale.setScalar(.22+1.1*first+(j?1.9:1.0)*second);o.material.opacity=.85-.22*smooth((age-60)/98)});
+  bridge.forEach((group,j)=>{let a=age-[0,12,12,24,26,28][j];let f=smooth(a/(j<3?12:24));group.forEach((o,k)=>{const v=k/(group.length-1);o.visible=a>=0&&v<=f;let q=arcPath(bridgePaths[j],v);o.position.copy(project(q[0],q[1],-.3+j*.12));o.scale.setScalar(.06+.045*(v===0?1:0));o.material.opacity=.75})});
+  if(light)light.material.opacity=.03+.18*first+.15*second;
+ }
+ scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);return {f:g,t,light:light?.material.opacity||0};
+ }
+ function dispose(){geometries.forEach(x=>x.dispose());materials.forEach(x=>x.dispose());textures.forEach(x=>x.dispose());scene.clear()}
+ return {scene,camera,apply,dispose,counts:{textures:textures.size,materials:materials.length,objects:scene.children.length,depth:true,candidate:true}};
+}
+
+const W=960,H=540,FPS=30,N=1337,START=0,MAX_BYTES=64*1024*1024;
+const SCENES=['O06','O07','C11','O09','O10','AWAKE','C07'];
+const $=id=>document.getElementById(id),input=$("input"),go=$("go"),result=$("result"),stop=$("stop"),save=$("save"),preview=$("preview");
+let report={version:"GREEN_ADVENTURE_V51",status:"READY",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false},active=false,cancel=false,downloadURL=null;
+function show(){result.textContent=JSON.stringify(report,null,2)}
+function guard(){must(GENERATION_ALLOWED&&!cancel,"stopped");}
+function progress(label,n){$("progress").textContent=label+" "+n+"/"+N;$("bar").value=n;}
+function waitUI(){return new Promise(r=>setTimeout(r,0))}
+show();
+stop.onclick=()=>{cancel=true;stop.disabled=true};
+go.onclick=async()=>{
+ if(active)return;active=true;cancel=false;go.disabled=true;stop.disabled=false;input.disabled=true;
+ if(downloadURL){preview.pause();preview.removeAttribute("src");preview.load();URL.revokeObjectURL(downloadURL);downloadURL=null;}
+ save.hidden=true;preview.hidden=true;$("bar").value=0;
+ let art,gpu,world,rt,staging,output,finalized=false,mediaInput,deviceError=null,lost=false,uncaptured;
+ report={version:"GREEN_ADVENTURE_V51",status:"RUNNING",generation_allowed:GENERATION_ALLOWED,rendered:false,video_generated:false,stage:"input",submitted:0,decoded:0,audio:"none",width:W,height:H,fps:FPS,global_windows:[[4088,4400],[4857,5160],[5160,5700],[6228,6410]],protected_comparison_only:true};
+ show();
+ try{
+ guard();const file=input.files[0];must(file&&file.size===11404773,"V51専用JSON required");
+ art=await loadGreenArt(file,{sha256,hashBytes,guard});report.assets=Object.keys(art.images).length;guard();
+ report.stage="gpu";show();gpu=await gpuSetup();const {T,renderer,device}=gpu;
+ device.lost.then(()=>{lost=true});uncaptured=e=>{deviceError=e.error?.message||"GPU error"};device.addEventListener("uncapturederror",uncaptured);
+ report.backend="three-r180-webgpu";report.three_revision=T.REVISION;report.adapter_info=gpu.renderer.backend.adapter?.info||null;report.device_limits={maxTextureDimension2D:device.limits.maxTextureDimension2D};report.input_sha=PACK_SHA;
+ must(SCENES.every(n=>art.scenes[n]),"scene list");report.scenes={};guard();
+ report.stage="encoder";show();const m=await deadline(import("https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm"),30000,"Mediabunny");
+ const target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});
+ const vs=new m.VideoSampleSource({codec:"avc",fullCodecString:"avc1.640028",bitrate:4500000,keyFrameInterval:1,latencyMode:"quality"});
+ output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,"encoder start");
+ // Existing V13 direct GPU texture-to-buffer path. Depth enabled for V14 3D scene.
+ rt=new T.RenderTarget(W,H,{format:T.RGBAFormat,type:T.UnsignedByteType,colorSpace:T.SRGBColorSpace,depthBuffer:true,stencilBuffer:false,samples:0,generateMipmaps:false});
+ const bytes=W*H*4;must(W*4%256===0,"row alignment");
+ staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ renderer.setRenderTarget(rt);report.stage="render";
+ const rawHashes=new Set();let repeated=0,previous=null;report.frame_evidence=[];
+ for(let j=0;j<N;j++){
+  guard();must(!lost&&!deviceError,deviceError||"GPU lost");
+  const gf=art.frames[j], name=art.shotMap.get(gf), local=gf-art.scenes[name].route[0][0];const sceneSwitch=report.current_scene!==name;
+  if(sceneSwitch){if(world){await deadline(device.queue.onSubmittedWorkDone(),20000,"scene switch");world.dispose();world=null}world=buildAdventure(T,art,name);report.scenes[name]=world.counts;report.current_scene=name;}
+  world.apply(local);
+  await deadline(renderer.renderAsync(world.scene,world.camera),20000,"scene render");
+  await deadline(device.queue.onSubmittedWorkDone(),20000,"GPU completion");
+  const tex=renderer.backend.get(rt.texture).texture;
+  must(tex&&["rgba8unorm","rgba8unorm-srgb"].includes(tex.format)&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"GPU target format");
+  const cmd=device.createCommandEncoder();
+  cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});device.queue.submit([cmd.finish()]);
+  try{
+   await deadline(staging.mapAsync(GPUMapMode.READ),20000,"GPU map");guard();
+   const pixels=new Uint8Array(staging.getMappedRange());must(pixels.length===bytes,"RGBA size");
+   const hash=await deadline(hashBytes(pixels),10000,"frame SHA");rawHashes.add(hash);if(sceneSwitch||[4259,4399,4964,5159,5509,5532,5699,6252,6276,6409].includes(gf))report.frame_evidence.push({global_frame:gf,sha256:hash});if(hash===previous)repeated++;previous=hash;
+   const sample=new m.VideoSample(pixels,{format:"RGBA",codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});
+   try{await deadline(vs.add(sample,sceneSwitch?{keyFrame:true}:undefined),20000,"frame encode");}finally{sample.close()}
+   report.rendered=true;report.submitted=j+1;
+  }finally{if(staging.mapState==="mapped")staging.unmap()}
+  progress("描画・MP4化",j+1);if(j%10===0){show();await waitUI()}
+ }
+ must(rawHashes.size>1,"all frames identical");report.distinct_raw_frames=rawHashes.size;report.repeated_adjacent_frames=repeated;report.stage="finalize";show();
+ renderer.setRenderTarget(null);rt.dispose();rt=null;staging.destroy();staging=null;
+ await deadline(output.finalize(),45000,"MP4 finalize");finalized=true;guard();
+ must(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_BYTES,"MP4 size");
+ const blob=new Blob([target.buffer],{type:"video/mp4"});report.stage="verify";report.bytes=blob.size;report.sha256=await sha256(blob);show();
+ // Reuse V13 packet + full decoded frame checks. Record static intervals instead of applying another work's motion gate.
+ mediaInput=new m.Input({source:new m.BlobSource(blob),formats:m.ALL_FORMATS});
+ const track=await mediaInput.getPrimaryVideoTrack();must(track&&!(await mediaInput.getPrimaryAudioTrack()),"track mismatch");
+ must(await track.getCodec()==="avc"&&await track.getDisplayWidth()===W&&await track.getDisplayHeight()===H,"codec or dimensions");
+ const duration=await track.computeDuration(),first=await track.getFirstTimestamp();must(Math.abs(duration-N/FPS)<.005&&Math.abs(first)<.002,"duration / first PTS");
+ const seen=new Set();let packets=0;for await(const p of new m.EncodedPacketSink(track).packets(undefined,undefined,{verifyKeyPackets:true})){
+  guard();const n=Math.round((p.timestamp-first)*FPS);must(n>=0&&n<N&&!seen.has(n)&&Math.abs(p.timestamp-first-n/FPS)<.002&&Math.abs(p.duration-1/FPS)<.002,"packet PTS");
+  if(!packets)must(n===0&&p.type==="key","first keyframe");seen.add(n);packets++;
+ }
+ must(packets===N,"packet count");report.packets=packets;
+ const thumb=document.createElement("canvas");thumb.width=128;thumb.height=72;const ctx=thumb.getContext("2d",{willReadFrequently:true});must(ctx,"decode QA context");
+ let prev=null,minSD=Infinity,low=0;
+ for await(const f of new m.CanvasSink(track,{width:128,height:72,fit:"contain"}).canvases()){
+  guard();const n=report.decoded;must(n<N&&Math.abs(f.timestamp-first-n/FPS)<.002,"decoded PTS");
+  ctx.drawImage(f.canvas,0,0,128,72);const d=ctx.getImageData(0,0,128,72).data;let sum=0,sq=0,mad=0;
+  for(let k=0;k<d.length;k+=4){const x=(d[k]+d[k+1]+d[k+2])/3;sum+=x;sq+=x*x;if(prev)mad+=(Math.abs(d[k]-prev[k])+Math.abs(d[k+1]-prev[k+1])+Math.abs(d[k+2]-prev[k+2]))/3}
+  const count=d.length/4,mean=sum/count,sd=Math.sqrt(Math.max(0,sq/count-mean*mean));minSD=Math.min(minSD,sd);must(sd>1&&mean>1&&mean<253,"invalid decoded pixels at "+n);if(prev&&mad/count<.1)low++;prev=d;
+  report.decoded++;if(n%30===0){progress("全フレーム復号検査",n+1);show();await waitUI()}
+ }
+ must(report.decoded===N,"decoded count");
+ report.duration_s=duration;report.min_decoded_sd=minSD;report.low_motion_transitions=low;report.video_generated=true;report.status="GPU_RENDER_REVIEW_REQUIRED";report.stage="complete";progress("完成",N);
+ downloadURL=URL.createObjectURL(blob);save.href=downloadURL;save.download="GREEN_ADVENTURE_V51_WEBGPU_REVIEW.mp4";save.hidden=false;save.textContent="完成MP4を保存";preview.src=downloadURL;preview.hidden=false;
+ }catch(e){report.status=cancel?"STOPPED":"FAIL";report.error=String(e.message||e)}
+ finally{
+  try{mediaInput?.dispose();if(output&&!finalized)await output.cancel?.()}catch(e){}
+  try{gpu?.renderer.setRenderTarget(null);if(staging?.mapState==="mapped")staging.unmap();staging?.destroy();rt?.dispose();world?.dispose();if(uncaptured)gpu?.device.removeEventListener("uncapturederror",uncaptured);gpu?.renderer.dispose();gpu?.device.destroy();art?.release()}catch(e){report.cleanup_error=String(e)}
+  active=false;go.disabled=false;stop.disabled=true;input.disabled=false;show();
+ }
+};
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(result.textContent)}catch(e){const r=document.createRange();r.selectNodeContents(result);getSelection().removeAllRanges();getSelection().addRange(r)}};
+</script></html>
