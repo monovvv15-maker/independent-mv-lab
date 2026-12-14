@@ -1,0 +1,37 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; img-src blob: data:; form-action 'none'; base-uri 'none'; object-src 'none'"><title>スイレモ V30 接続検査</title><style>body{font:17px system-ui;margin:24px;max-width:720px;color:#332633;background:#fffbea}input,button{font:inherit;margin:10px 0;max-width:100%}button{padding:12px;border:1px solid #b99c38;border-radius:10px;background:white;color:inherit}pre{font:13px monospace;white-space:pre-wrap;overflow-wrap:anywhere}button:disabled{opacity:.5}</style>
+<h1>キャラモーション V30</h1><p>非描画接続検査。素材は端末内で読み込み、画像・動画は生成しません。</p><input id="file" type="file" accept=".json,application/json"><button id="check">素材・動作を検査</button><button id="gpu" disabled>WebGPU接続検査</button><pre id="out">入力待ち</pre>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js"}}</script>
+<script type="module">
+const GENERATION_ALLOWED=false;
+const INPUT_SHA="0bcf13cf3aab4d8f43e6a2eede63072ec2815f85c4559a0a2e4c6645c5504d69";
+const must=(v,m)=>{if(!v)throw Error(m)};
+const deadline=(p,ms,label)=>{let id;return Promise.race([p,new Promise((_,rej)=>{id=setTimeout(()=>rej(Error(label+" timeout")),ms)})]).finally(()=>clearTimeout(id))};
+// Existing pink-micro-v14 WebGPU setup (blob cc2f26d39cc0df8c507b0d2983269db9a70165e4), unchanged.
+async function gpuSetup(){
+ must(isSecureContext&&navigator.gpu,"WebGPU unavailable");
+ const T=await deadline(import("three/webgpu"),30000,"Three.js import");
+ must(T.REVISION==="180","unexpected Three.js revision");
+ const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+ renderer.setPixelRatio(1);renderer.setSize(1,1,false);
+ renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;renderer.shadowMap.enabled=true;
+ await deadline(renderer.init(),20000,"Three.js WebGPU init");
+ must(renderer.backend?.isWebGPUBackend===true,"WebGPU fallback is not permitted");
+ const device=renderer.backend.device;must(device,"GPU device missing");return {T,renderer,device};
+ }catch(e){renderer.dispose();throw e;}
+}
+const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+const $=id=>document.getElementById(id);let data=null,images={};
+const report=(v)=>{$('out').textContent=JSON.stringify(v,null,2)};
+const disposeImages=()=>{Object.values(images).forEach(i=>i.close());images={};};
+async function readAsset(a){const b=Uint8Array.from(atob(a.base64),c=>c.charCodeAt(0));must(b.length===a.bytes&&await sha(b)===a.sha256,'asset SHA mismatch');const img=await createImageBitmap(new Blob([b],{type:'image/png'}));if(img.width!==a.width||img.height!==a.height){img.close();throw Error('image size mismatch')}return img;}
+async function validate(file){must(file&&file.size<10*1024*1024,'select input JSON');const b=await file.arrayBuffer();must(await sha(b)===INPUT_SHA,'input SHA mismatch');const p=JSON.parse(new TextDecoder().decode(b));must(p.schema==='suilemo-hybrid-v30'&&p.generation_allowed===false,'schema');must(p.original.sha256==='679e29110eec3bf94217528449a959931caa72b41b04521c90a2ccbbb1a107bf','original SHA');images.reference=await readAsset(p.original);must(images.reference.width===512&&images.reference.height===850,'original dimensions');const names=Object.keys(p.poses);must(names.length===20,'20 poses');for(const n of names){images[n]=await readAsset(p.poses[n]);must(images[n].width===480&&images[n].height===480,'pose dimensions')};must(p.pose_fps===30&&p.pose_frames.length===84&&p.pose_frames.every(n=>names.includes(n)),'pose cue mismatch');const m=p.motion;must(m.bones.length===22&&new Set(m.bones).size===22&&m.parents.length===22&&m.frames.length===165&&m.fps===30,'bone counts');must(m.frames.every((f,i)=>f.frame===i+1&&Number.isFinite(f.mouth_mix)&&f.world_matrices_column_major.length===22&&f.world_matrices_column_major.every(a=>a.length===16&&a.every(Number.isFinite))),'matrix invalid');return p;}
+// Separate source clocks. No image warping, no automatic retargeting, no renderer.render().
+function connectScene(T,p){const scene=new T.Scene();const camera=new T.OrthographicCamera(-1,1,1,-1,.01,20);camera.position.set(0,0,5);camera.lookAt(0,0,0);const planeGeo=new T.PlaneGeometry(1,1);const uv=planeGeo.attributes.uv;for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));const textures={};for(const n of Object.keys(p.poses)){const t=new T.Texture(images[n]);t.flipY=false;t.colorSpace=T.SRGBColorSpace;t.needsUpdate=true;textures[n]=t;}const mat=new T.MeshBasicMaterial({map:textures[p.pose_frames[0]],transparent:true,depthWrite:false,alphaTest:.025,side:T.DoubleSide});const art=new T.Mesh(planeGeo,mat);art.position.set(0,0,.1);scene.add(art);const floorGeo=new T.PlaneGeometry(2,2),floorMat=new T.MeshStandardMaterial({color:0xdddddd});const floor=new T.Mesh(floorGeo,floorMat);floor.rotation.x=-Math.PI/2;floor.position.y=-.5;scene.add(floor);const bones=p.motion.bones.map(n=>{const b=new T.Object3D();b.name=n;b.matrixAutoUpdate=false;scene.add(b);return b});const basis=new T.Matrix4().makeRotationX(-Math.PI/2);const inv=basis.clone().invert();let tested=0;
+for(const f of p.motion.frames){f.world_matrices_column_major.forEach((arr,i)=>{bones[i].matrix.copy(basis).multiply(new T.Matrix4().fromArray(arr)).multiply(inv)});scene.updateMatrixWorld(true);for(const b of bones){must(b.matrixWorld.elements.every(Number.isFinite),'matrix world invalid');tested++;}}
+for(const n of p.pose_frames){mat.map=textures[n];must(mat.map===textures[n],'pose assignment');}mat.map=textures[p.pose_frames[0]]; // Separate clocks; no pose/bone time alignment claimed.
+return {scene,camera,tested,dispose:()=>{Object.values(textures).forEach(x=>x.dispose());mat.dispose();planeGeo.dispose();floorMat.dispose();floorGeo.dispose()}};}
+$('check').onclick=async()=>{ $('check').disabled=true;$('gpu').disabled=true;disposeImages();data=null;try{data=await validate($('file').files[0]);report({status:'INPUT_PASS',original_sha:'PASS',poses:20,pose_frames:84,bones:22,bone_frames:165,bone_matrices:3630,secure_context:isSecureContext,webgpu_available:!!navigator.gpu,rendered:false,generation_allowed:GENERATION_ALLOWED});$('gpu').disabled=false;}catch(e){disposeImages();report({status:'INPUT_FAIL',error:String(e),rendered:false});}finally{$('check').disabled=false;}};
+$('gpu').onclick=async()=>{if(!data)return;$('gpu').disabled=true;$('check').disabled=true;let g=null,c=null;try{g=await gpuSetup();c=connectScene(g.T,data);report({status:'WEBGPU_SCENE_PREFLIGHT_PASS',backend:'three-r180-webgpu',device:true,pose_frames:84,bone_matrices:c.tested,rendered:false,generation_allowed:false,texture_upload:'UNVERIFIED',visual_quality:'UNVERIFIED',note:'Scene objects connected; no draw or encoding.'});}catch(e){report({status:'WEBGPU_HOLD',error:String(e),rendered:false});}finally{c?.dispose();g?.renderer.dispose();$('check').disabled=false;$('gpu').disabled=false;}};
+</script></html>
