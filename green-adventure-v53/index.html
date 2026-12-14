@@ -199,7 +199,8 @@ function buildAdventure(T,art,name){
  bridge.flat().forEach(o=>o.visible=false);lit.forEach(o=>o.visible=false);rings.forEach(o=>o.visible=false);
  const times=[0,18,28,48,61,82];arrived=0;
  flowLayers.forEach((o,j)=>{const v=smooth((age-times[j])/22);o.material.opacity=1.15*v;if(age>=times[j]+22)arrived++});
- bg.material.color.setScalar(.61+.28*first+.11*second);
+ // Keep unreached base constant; only reached receiver masks change the world.
+ bg.material.color.setScalar(.66);
  core.scale.setScalar(.28-.07*first);halo.scale.setScalar(.95+.8*first);glowMat.opacity=.58+.25*first;
  }
  scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);return {...st,arrived,core:[core.position.x,core.position.y,core.position.z],camera:[camera.position.x,camera.position.y,camera.position.z],relief:!!relief};
