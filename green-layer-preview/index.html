@@ -28,10 +28,10 @@
 const $=id=>document.getElementById(id), status=s=>{ $('status').textContent=s }, hash=async b=>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(v=>v.toString(16).padStart(2,'0')).join('');
 let W=1672,H=941; const safe=(v,msg)=>{if(!v)throw Error(msg)};
-let zip,manifest,index,T,renderer,scene3,camera,live=[],bitmaps=[],running=false,runId=0;
+let Z,entries,manifest,index,T,renderer,scene3,camera,live=[],bitmaps=[],running=false,runId=0;
 async function read(path){
-  const entry=zip.file(path),m=manifest.files[path];safe(entry&&m,'素材がありません: '+path);
-  const raw=await entry.async('uint8array');safe(raw.length===m.bytes&&await hash(raw)===m.sha256,'SHA不一致: '+path);
+  const entry=entries.get(path),m=manifest.files[path];safe(entry&&m,'素材がありません: '+path);
+  const raw=await entry.getData(new Z.Uint8ArrayWriter());safe(raw.length===m.bytes&&await hash(raw)===m.sha256,'SHA不一致: '+path);
   return raw;
 }
 async function json(path){return JSON.parse(new TextDecoder().decode(await read(path)))}
@@ -114,10 +114,11 @@ $('motion').oninput=e=>{pose(+e.target.value);renderer.render(scene3,camera)};
 $('scene').onchange=async e=>{try{await selectScene(e.target.value)}catch(err){status('停止: '+err.message)}};
 $('file').onchange=async e=>{try{
   const file=e.target.files?.[0];safe(file,'ZIPを選んでください');
-  status('ZIPを読み込み中（約119MB）。少し待ってね');safe(file.size===118816409,'想定外のZIPサイズ');
-  const JSZip=(await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm')).default;
-  zip=await JSZip.loadAsync(file);
-  const manifestBytes=await zip.file('MANIFEST.json')?.async('uint8array');
+  status('ZIPの目録を読み込み中（原画は場面ごとに読み込みます）');safe(file.size===118816409,'想定外のZIPサイズ');
+  Z=await import('https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.25.0/+esm');
+  const reader=new Z.ZipReader(new Z.BlobReader(file),{useWebWorkers:false});
+  entries=new Map((await reader.getEntries()).map(entry=>[entry.filename,entry]));
+  const manifestBytes=await entries.get('MANIFEST.json')?.getData(new Z.Uint8ArrayWriter());
   safe(manifestBytes&&await hash(manifestBytes)==='1475cdd98bdf8202c475dec6db021274ede4d659fd2edbf0e705a0f472d9da33','素材目録のSHAが一致しません');
   manifest=JSON.parse(new TextDecoder().decode(manifestBytes));
   index=await json('scene_index.json');safe(index.scene_count===24&&index.total_frames===6748,'時間軸が異なります');
