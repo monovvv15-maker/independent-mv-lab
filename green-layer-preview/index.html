@@ -193,12 +193,13 @@ $('jsonfile').onchange=async e=>{try{const f=e.target.files?.[0];if(!f)return;
 }catch(err){$('keyinfo').textContent='JSON読込停止: '+err.message}finally{$('jsonfile').value=''}};
 $('scene').onchange=async e=>{try{await selectScene(e.target.value)}catch(err){status('停止: '+err.message)}};
 $('file').onchange=async e=>{try{
-  const files=[...(e.target.files||[])];safe(files.length,'ZIPを選んでください');
+  const files=[...(e.target.files||[])];safe(files.length,'ZIPを選んでください');let addedFlight=false;
   status('素材の目録を読み込み中');
   Z ||= await import('https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.25.0/+esm');
   for(const file of files){
     const reader=new Z.ZipReader(new Z.BlobReader(file),{useWebWorkers:false});
     const incoming=new Map((await reader.getEntries()).map(entry=>[entry.filename,entry]));
+    addedFlight ||= incoming.has('flight_v26.json');
     const manifestBytes=await incoming.get('MANIFEST.json')?.getData(new Z.Uint8ArrayWriter());
     safe(manifestBytes&&await hash(manifestBytes)==='1475cdd98bdf8202c475dec6db021274ede4d659fd2edbf0e705a0f472d9da33','素材目録のSHAが一致しません');
     manifest=JSON.parse(new TextDecoder().decode(manifestBytes));
@@ -215,10 +216,12 @@ $('file').onchange=async e=>{try{
   if(!renderer)await initGPU();
   const previous=$('scene').value;$('scene').replaceChildren();
   for(const p of index.scenes){if(!entries.has(p))continue;const k=p.split('/')[1],opt=document.createElement('option');opt.value=k;opt.textContent=k;$('scene').append(opt)}
-  safe($('scene').length,'場面データがありません');
-  $('scene').disabled=false;$('scene').value=previous&&[...$('scene').options].some(o=>o.value===previous)?previous:$('scene').options[0].value;
+  if(!$('scene').length){status('V26軌跡を受領。場面ZIPの02（C09）と03（C10）を追加してね。');return}
+  $('scene').disabled=false;
+  const hasC09=[...$('scene').options].some(o=>o.value==='C09');
+  $('scene').value=addedFlight&&hasC09?'C09':previous&&[...$('scene').options].some(o=>o.value===previous)?previous:$('scene').options[0].value;
   await selectScene($('scene').value);
-  status($('status').textContent+' 読み込み済み '+$('scene').length+'/24場面。残りのZIPも追加できます。');
+  status($('status').textContent+' 読み込み済み '+$('scene').length+'/24場面。'+(flight&&!hasC09?'V26を見るには場面ZIP 02・03が必要です。':'連続再生で動きを確認できます。'));
 }catch(err){status('停止: '+err.message);console.error(err)}finally{$('file').value=''}};
 </script>
 </html>
