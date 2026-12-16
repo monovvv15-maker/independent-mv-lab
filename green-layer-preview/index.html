@@ -10,15 +10,17 @@
   label{display:block;margin:12px 0}select,input,button{font:inherit;color:inherit}
   select,button{background:#284838;border:1px solid #779c85;border-radius:8px;padding:9px}
   input[type=file]{width:100%;box-sizing:border-box}
-  input[type=range]{width:100%}canvas{display:block;width:100%;height:auto;aspect-ratio:1672/941;background:#05140f;border-radius:8px}
+  input[type=range]{width:100%}#stage{position:sticky;top:0;z-index:2;background:#10241e;padding:4px 0 8px}
+  canvas{display:block;width:100%;height:auto;max-height:42vh;object-fit:contain;aspect-ratio:1672/941;background:#05140f;border-radius:8px}
   #status{white-space:pre-wrap;overflow-wrap:anywhere;min-height:2em}
 </style>
 <h1>GREEN 24原画レイヤー試写</h1>
+<div id="stage"><canvas id="view" width="836" height="471"></canvas></div>
 <p>iPhone Safariで分割ZIPを一つずつ選択。読み込んだ場面から確認できます。これは完成MVではありません。</p>
 <label>素材ZIPを追加 <input id="file" type="file" accept=".zip,application/zip" multiple></label>
 <label>場面 <select id="scene" disabled></select></label>
 <label>動き <input id="motion" type="range" min="0" max="100" value="0" disabled></label>
-<button id="play" disabled>再生</button>
+<button id="play" disabled>連続再生</button>
 <details id="editor"><summary>動きのJSON記録</summary>
 <label>レイヤー <select id="layer" disabled></select></label>
 <label>横移動 <input id="dx" type="range" min="-8" max="8" value="0" disabled></label>
@@ -31,7 +33,6 @@
 <p id="keyinfo">記録した動きはJSONに保存してね。ページを閉じると未保存分は消えます。</p>
 </details>
 <p id="status" role="status">素材ZIPを選んでください。</p>
-<canvas id="view" width="836" height="471"></canvas>
 <script type="importmap">{"imports":{"three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js"}}</script>
 <script type="module">
 // Existing Three r180 WebGPU backend, reused from the project's V59 iPhone renderer.
@@ -74,7 +75,7 @@ function plate(img,x,y,w,h,z,{opacity=1,transparent=false,add=false}={}){
   const obj={mesh,x,y,w,h,z};live.push(obj);return obj;
 }
 function move(obj,dx,dy){obj.mesh.position.set(obj.x+obj.w/2+dx,H-obj.y-obj.h/2-dy,obj.z)}
-let movers=[],t=0,keys={},currentScene='';
+let movers=[],keys={},currentScene='',blockIndex=0,playStarted=0,playFrom=0;
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 function layerKey(m){return m.path}
 function keyList(m){return keys[currentScene]?.[layerKey(m)]||[]}
@@ -108,7 +109,7 @@ function syncControls(){const m=selected();if(!m)return;
 }
 function exportJSON(){return JSON.stringify({schema:'green.motion.v1',fps:30,coordinate:'native pixels, relative to scene, phase 0-100',keys},null,2)}
 async function selectScene(k){
-  const id=++runId;running=false;$('play').textContent='再生';$('motion').value='0';status(k+' 読み込み中');
+  const id=++runId;running=false;$('play').textContent='連続再生';$('motion').value='0';status(k+' 読み込み中');
   const s=await json('scenes/'+k+'/scene.json');safe(s.id===k&&s.native_size.length===2,'場面情報の不一致');
   safe((s.native_size[0]===1672&&s.native_size[1]===941)||(s.native_size[0]===941&&s.native_size[1]===1672),'原画寸法の不一致');
   if(id!==runId)return;
@@ -145,11 +146,30 @@ async function selectScene(k){
   status(k+'：'+count+'層の動き候補（試写・未採用）。'+(s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
     ' 固定マスクとHOLDは動かしません。美術品質は未判定。');
 }
-function tick(){if(!running)return;t=(t+1)%120;const v=Math.round(t/119*100);$('motion').value=String(v);pose(v);renderer.render(scene3,camera);requestAnimationFrame(tick)}
-$('play').onclick=()=>{running=!running;$('play').textContent=running?'停止':'再生';if(running)requestAnimationFrame(tick)};
+const protectedBlock=b=>index.protected_frames.some(([a,c])=>b.start<c&&b.end_exclusive>a);
+async function tick(now){
+  if(!running)return;
+  const b=index.blocks[blockIndex],duration=b.end_exclusive-b.start;
+  const f=playFrom+Math.floor((now-playStarted)*30/1000);
+  if(f>=duration){
+    const next=index.blocks[blockIndex+1];
+    if(!next||protectedBlock(next)||!entries.has('scenes/'+next.scene_id+'/scene.json')){
+      running=false;$('play').textContent='連続再生';status('ここで停止。次の場面の素材が未読込、または保護区間です。');return;
+    }
+    blockIndex++;await selectScene(next.scene_id);$('scene').value=next.scene_id;
+    running=true;$('play').textContent='停止';playFrom=0;playStarted=performance.now();requestAnimationFrame(tick);return;
+  }
+  const v=Math.round(f/Math.max(1,duration-1)*100);$('motion').value=String(v);pose(v);renderer.render(scene3,camera);requestAnimationFrame(tick);
+}
+$('play').onclick=()=>{
+  if(running){running=false;$('play').textContent='連続再生';return}
+  blockIndex=index.blocks.findIndex(b=>b.scene_id===currentScene);if(blockIndex<0||protectedBlock(index.blocks[blockIndex])){status('保護区間は試写できません');return}
+  const b=index.blocks[blockIndex];playFrom=Math.round(+$('motion').value/100*(b.end_exclusive-b.start-1));
+  playStarted=performance.now();running=true;$('play').textContent='停止';requestAnimationFrame(tick)
+};
 $('motion').oninput=e=>{pose(+e.target.value);renderer.render(scene3,camera)};
 $('layer').onchange=syncControls;
-for(const name of ['dx','dy','gain'])$(name).oninput=()=>{const m=selected();if(!m)return;running=false;$('play').textContent='再生';
+for(const name of ['dx','dy','gain'])$(name).oninput=()=>{const m=selected();if(!m)return;running=false;$('play').textContent='連続再生';
   apply(m,{dx:+$('dx').value,dy:+$('dy').value,gain:+$('gain').value/100});renderer.render(scene3,camera)};
 $('record').onclick=()=>{const m=selected();if(!m)return;
   const a=(keys[currentScene]??={})[layerKey(m)]??=[];const at=+$('motion').value;
