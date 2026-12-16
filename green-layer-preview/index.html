@@ -222,6 +222,7 @@ $('file').onchange=async e=>{try{
   $('scene').value=addedFlight&&hasC09?'C09':previous&&[...$('scene').options].some(o=>o.value===previous)?previous:$('scene').options[0].value;
   await selectScene($('scene').value);
   status($('status').textContent+' 読み込み済み '+$('scene').length+'/24場面。'+(flight&&!hasC09?'V26を見るには場面ZIP 02・03が必要です。':'連続再生で動きを確認できます。'));
+  if(addedFlight&&hasC09)$('play').click();
 }catch(err){status('停止: '+err.message);console.error(err)}finally{$('file').value=''}};
 </script>
 </html>
