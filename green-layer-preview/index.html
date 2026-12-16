@@ -40,7 +40,7 @@
 const $=id=>document.getElementById(id), status=s=>{ $('status').textContent=s }, hash=async b=>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(v=>v.toString(16).padStart(2,'0')).join('');
 let W=1672,H=941; const safe=(v,msg)=>{if(!v)throw Error(msg)};
-let Z,entries=new Map(),manifest,index,T,renderer,scene3,camera,live=[],bitmaps=[],running=false,runId=0,readers=[];
+let Z,entries=new Map(),manifest,index,T,renderer,scene3,camera,live=[],bitmaps=[],running=false,runId=0,readers=[],flight,flightSprite;
 async function read(path){
   const entry=entries.get(path),m=manifest.files[path];safe(entry&&m,'素材がありません: '+path);
   const raw=await entry.getData(new Z.Uint8ArrayWriter());safe(raw.length===m.bytes&&await hash(raw)===m.sha256,'SHA不一致: '+path);
@@ -62,7 +62,7 @@ async function initGPU(){
 }
 function clearScene(){
   for(const x of live){x.mesh.geometry.dispose();x.mesh.material.map?.dispose();x.mesh.material.dispose()}
-  live=[];bitmaps.forEach(b=>b.close?.());bitmaps=[];scene3=new T.Scene();
+  live=[];bitmaps.forEach(b=>b.close?.());bitmaps=[];scene3=new T.Scene();flightSprite=null;
   camera=new T.OrthographicCamera(0,W,H,0,0.1,100);camera.position.z=10;
 }
 function plate(img,x,y,w,h,z,{opacity=1,transparent=false,add=false}={}){
@@ -98,6 +98,9 @@ function pose(value){
     else if(m.kind==='flow')apply(m,{dx:0,dy:Math.min(5,m.limit[1]||5)*v,gain:1});
     else apply(m,{dx:0,dy:0,gain:clamp(1+.24*v,.35,1)});
   }
+  const frames=flight?.scenes?.[currentScene]?.frames;
+  if(flightSprite&&frames){const row=frames[Math.round(value/100*(frames.length-1))];
+    move(flightSprite,row.screen_xy[0]*W-flightSprite.w/2,(1-row.screen_xy[1])*H-flightSprite.h/2)}
   syncControls();
 }
 function selected(){return movers[Number($('layer').value)]}
@@ -139,11 +142,14 @@ async function selectScene(k){
   for(const r of extra){const base=await bitmap(r.base_patch),detail=await bitmap(r.texture);
     plate(base,...r.xy,...r.size,1);const o=plate(detail,...r.xy,...r.size,1.2,{transparent:true,add:true});
     movers.push({obj:o,path:r.texture,kind:r.kind==='light'?'light':'flow',limit:[0,5]});count++}
+  if(flight?.scenes?.[k]&&entries.has('electron/STATE_normal.png')&&!s.baked_electron){
+    const sprite=await bitmap('electron/STATE_normal.png');flightSprite=plate(sprite,0,0,100,100,3,{transparent:true});
+  }
   $('layer').replaceChildren();movers.forEach((m,i)=>{const opt=document.createElement('option');opt.value=i;opt.textContent=(i+1)+' '+m.path.split('/').at(-2);$('layer').append(opt)});
   for(const name of ['layer','dx','dy','gain','record','save','copy'])$(name).disabled=!movers.length;
   pose(0);await renderer.render(scene3,camera);
   $('motion').disabled=false;$('play').disabled=false;
-  status(k+'：'+count+'層の動き候補（試写・未採用）。'+(s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
+  status(k+'：'+count+'層の動き候補（試写・未採用）。'+(flightSprite?'V26既存の飛翔90Fを仮接続。場面尺との音同期は未確認。':s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
     ' 固定マスクとHOLDは動かしません。美術品質は未判定。');
 }
 const protectedBlock=b=>index.protected_frames.some(([a,c])=>b.start<c&&b.end_exclusive>a);
@@ -200,6 +206,12 @@ $('file').onchange=async e=>{try{
     readers.push(reader);
   }
   index=await json('scene_index.json');safe(index.scene_count===24&&index.total_frames===6748,'時間軸が異なります');
+  if(entries.has('flight_v26.json')){
+    const raw=await entries.get('flight_v26.json').getData(new Z.Uint8ArrayWriter());
+    safe(await hash(raw)==='36d86121c85acfd07826159a2e148cd3b3c39f33e7f779249c1ccf01f32be6d4','V26軌跡のSHAが違います');
+    flight=JSON.parse(new TextDecoder().decode(raw));
+    safe(flight.schema==='green.v26.flight.v1'&&flight.scenes.C09.frames.length===90&&flight.scenes.C10.frames.length===90,'V26軌跡形式が違います');
+  }
   if(!renderer)await initGPU();
   const previous=$('scene').value;$('scene').replaceChildren();
   for(const p of index.scenes){if(!entries.has(p))continue;const k=p.split('/')[1],opt=document.createElement('option');opt.value=k;opt.textContent=k;$('scene').append(opt)}
