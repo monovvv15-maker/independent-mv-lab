@@ -155,7 +155,7 @@ async function selectScene(k){
 const protectedBlock=b=>index.protected_frames.some(([a,c])=>b.start<c&&b.end_exclusive>a);
 async function tick(now){
   if(!running)return;
-  const b=index.blocks[blockIndex],duration=b.end_exclusive-b.start;
+  const b=index.blocks[blockIndex],duration=flight?.scenes?.[currentScene]?.frames.length??(b.end_exclusive-b.start);
   const f=playFrom+Math.floor((now-playStarted)*30/1000);
   if(f>=duration){
     const next=index.blocks[blockIndex+1];
@@ -170,7 +170,7 @@ async function tick(now){
 $('play').onclick=()=>{
   if(running){running=false;$('play').textContent='連続再生';return}
   blockIndex=index.blocks.findIndex(b=>b.scene_id===currentScene);if(blockIndex<0||protectedBlock(index.blocks[blockIndex])){status('保護区間は試写できません');return}
-  const b=index.blocks[blockIndex];playFrom=Math.round(+$('motion').value/100*(b.end_exclusive-b.start-1));
+  const b=index.blocks[blockIndex],duration=flight?.scenes?.[currentScene]?.frames.length??(b.end_exclusive-b.start);playFrom=Math.round(+$('motion').value/100*(duration-1));
   playStarted=performance.now();running=true;$('play').textContent='停止';requestAnimationFrame(tick)
 };
 $('motion').oninput=e=>{pose(+e.target.value);renderer.render(scene3,camera)};
