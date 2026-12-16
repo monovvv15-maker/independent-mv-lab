@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; img-src blob:; media-src blob:; base-uri 'none'; object-src 'none'">
+<title>GREEN 冒頭レイヤー試写</title>
+<style>
+  body{font:16px system-ui;color:#e7f5e8;background:#10241e;margin:0;padding:16px;max-width:960px}
+  h1{font-size:23px;margin:0 0 12px}p{line-height:1.5}
+  label{display:block;margin:12px 0}select,input,button{font:inherit;color:inherit}
+  select,button{background:#284838;border:1px solid #779c85;border-radius:8px;padding:9px}
+  input[type=file]{width:100%;box-sizing:border-box}
+  input[type=range]{width:100%}canvas{display:block;width:100%;height:auto;aspect-ratio:1672/941;background:#05140f;border-radius:8px}
+  #status{white-space:pre-wrap;overflow-wrap:anywhere;min-height:2em}
+</style>
+<h1>GREEN 冒頭レイヤー試写</h1>
+<label>素材ZIPを選ぶ <input id="file" type="file" accept=".zip,application/zip"></label>
+<label>場面 <select id="scene" disabled></select></label>
+<label>動き <input id="motion" type="range" min="0" max="100" value="0" disabled></label>
+<button id="play" disabled>再生</button>
+<p id="status" role="status">素材ZIPを選んでください。</p>
+<canvas id="view" width="836" height="471"></canvas>
+<script type="importmap">{"imports":{"three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js"}}</script>
+<script type="module">
+// Existing Three r180 WebGPU backend, reused from the project's V59 iPhone renderer.
+// Preview only. No encoding, generated images, upload, or persistent storage.
+const $=id=>document.getElementById(id), status=s=>{ $('status').textContent=s }, hash=async b=>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(v=>v.toString(16).padStart(2,'0')).join('');
+const PACK_SHA='b82982073651b384be870dbe239165fb02e7af0f41a75c5b402c64c27c260001';
+const W=1672,H=941, safe=(v,msg)=>{if(!v)throw Error(msg)};
+let zip,manifest,index,T,renderer,scene3,camera,live=[],bitmaps=[],running=false,runId=0;
+async function read(path){
+  const entry=zip.file(path),m=manifest.files[path];safe(entry&&m,'素材がありません: '+path);
+  const raw=await entry.async('uint8array');safe(raw.length===m.bytes&&await hash(raw)===m.sha256,'SHA不一致: '+path);
+  return raw;
+}
+async function json(path){return JSON.parse(new TextDecoder().decode(await read(path)))}
+async function bitmap(path){
+  const b=await createImageBitmap(new Blob([await read(path)],{type:'image/png'}));
+  const m=manifest.files[path];safe(b.width===m.size[0]&&b.height===m.size[1],'寸法不一致: '+path);
+  bitmaps.push(b);return b;
+}
+async function initGPU(){
+  safe(isSecureContext&&navigator.gpu,'iPhone Safariの安全なHTTPS接続でWebGPUを開いてください');
+  T=await import('three/webgpu');safe(T.REVISION==='180','Three r180が必要です');
+  renderer=new T.WebGPURenderer({canvas:$('view'),alpha:false,antialias:false,powerPreference:'high-performance'});
+  renderer.setPixelRatio(1);renderer.setSize(836,471,false);renderer.toneMapping=T.NoToneMapping;
+  renderer.outputColorSpace=T.SRGBColorSpace;await renderer.init();
+  safe(renderer.backend?.isWebGPUBackend===true,'WebGPU以外の描画は禁止');
+}
+function clearScene(){
+  for(const x of live){x.mesh.geometry.dispose();x.mesh.material.map?.dispose();x.mesh.material.dispose()}
+  live=[];bitmaps.forEach(b=>b.close?.());bitmaps=[];scene3=new T.Scene();
+  camera=new T.OrthographicCamera(0,W,H,0,0.1,100);camera.position.z=10;
+}
+function plate(img,x,y,w,h,z,{opacity=1,transparent=false,add=false}={}){
+  const tex=new T.Texture(img);tex.flipY=false;tex.colorSpace=T.SRGBColorSpace;tex.needsUpdate=true;
+  const geo=new T.PlaneGeometry(w,h);const uv=geo.attributes.uv;
+  for(let i=0;i<uv.count;i++)uv.setY(i,1-uv.getY(i));uv.needsUpdate=true;
+  const material=new T.MeshBasicMaterial({map:tex,transparent,opacity,side:T.DoubleSide,depthWrite:!transparent,
+    blending:add?T.AdditiveBlending:T.NormalBlending});
+  const mesh=new T.Mesh(geo,material);mesh.position.set(x+w/2,H-y-h/2,z);scene3.add(mesh);
+  const obj={mesh,x,y,w,h,z};live.push(obj);return obj;
+}
+function move(obj,dx,dy){obj.mesh.position.set(obj.x+obj.w/2+dx,H-obj.y-obj.h/2-dy,obj.z)}
+let movers=[],t=0;
+function pose(value){
+  const phase=value/100;
+  for(const {obj,kind,limit,origin} of movers){
+    if(kind==='rigid')move(obj,limit[0]*Math.sin(phase*Math.PI*2),limit[1]*Math.sin(phase*Math.PI*2));
+    else if(kind==='flow')move(obj,0,Math.min(5,limit[1]||5)*Math.sin(phase*Math.PI*2));
+    else obj.mesh.material.opacity=Math.min(1,Math.max(.35,1+.24*Math.sin(phase*Math.PI*2)));
+  }
+}
+async function selectScene(k){
+  const id=++runId;running=false;$('play').textContent='再生';$('motion').value='0';status(k+' 読み込み中');
+  const s=await json('scenes/'+k+'/scene.json');safe(s.id===k&&s.native_size[0]===W&&s.native_size[1]===H,'場面情報の不一致');
+  if(id!==runId)return;
+  clearScene();
+  const art=await bitmap(s.original);if(id!==runId)return;
+  plate(art,0,0,W,H,0);
+  movers=[];let count=0;
+  // V36 uses its trial plate only for selected trial cutouts; the other scene objects remain fixed.
+  const v36=s.motion_candidates.filter(r=>r.origin==='V36'&&r.eligible).slice(0,2);
+  if(v36.length){
+    const trial=await bitmap(v36[0].trial_plate);plate(trial,0,0,W,H,.2);
+    for(const r of v36){const b=await bitmap(r.texture),o=plate(b,...r.xy,...r.size,.4,{transparent:true});
+      movers.push({obj:o,kind:'rigid',limit:[Math.min(8,r.control?.max_xy_px?.[0]||8),Math.min(5,r.control?.max_xy_px?.[1]||5)]});count++}
+  }
+  // V37 flow/light patches are anchored deltas. Omit HOLD and transparent crystals.
+  const v37=s.motion_candidates.filter(r=>r.origin==='V37'&&r.eligible&&r.kind!=='crystal').slice(0,3);
+  for(const r of v37){
+    const base=await bitmap(r.base_patch),detail=await bitmap(r.texture);
+    plate(base,...r.xy,...r.size,.6);const o=plate(detail,...r.xy,...r.size,.8,{transparent:true});
+    movers.push({obj:o,kind:r.kind==='light'?'light':'flow',limit:r.control?.max_xy_px||[0,5]});count++;
+  }
+  // A single new manual delta per scene. Its exact neutral reconstruction is documented in QA.json.
+  const extra=s.motion_candidates.filter(r=>r.origin==='new_manual_missing_only').slice(0,1);
+  for(const r of extra){const base=await bitmap(r.base_patch),detail=await bitmap(r.texture);
+    plate(base,...r.xy,...r.size,1);const o=plate(detail,...r.xy,...r.size,1.2,{transparent:true,add:true});
+    movers.push({obj:o,kind:r.kind==='light'?'light':'flow',limit:[0,5]});count++}
+  pose(0);await renderer.render(scene3,camera);
+  $('motion').disabled=false;$('play').disabled=false;
+  status(k+'：'+count+'層の動き候補。'+(s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
+    ' 固定マスクとHOLDは動かしません。美術品質は未判定。');
+}
+function tick(){if(!running)return;t=(t+1)%120;const v=Math.round(t/119*100);$('motion').value=String(v);pose(v);renderer.render(scene3,camera);requestAnimationFrame(tick)}
+$('play').onclick=()=>{running=!running;$('play').textContent=running?'停止':'再生';if(running)requestAnimationFrame(tick)};
+$('motion').oninput=e=>{pose(+e.target.value);renderer.render(scene3,camera)};
+$('scene').onchange=async e=>{try{await selectScene(e.target.value)}catch(err){status('停止: '+err.message)}};
+$('file').onchange=async e=>{try{
+  const file=e.target.files?.[0];safe(file,'ZIPを選んでください');
+  status('ZIPを照合中');safe(file.size===5794491,'想定外のZIPサイズ');
+  safe(await hash(await file.arrayBuffer())===PACK_SHA,'ZIP全体のSHAが一致しません');
+  const JSZip=(await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm')).default;
+  zip=await JSZip.loadAsync(file,{checkCRC32:true});
+  manifest=JSON.parse(await zip.file('MANIFEST.json').async('string'));
+  index=await json('scene_index.json');safe(index.scene_count===2&&index.total_frames===409,'時間軸が異なります');
+  await initGPU();$('scene').replaceChildren();
+  for(const p of index.scenes){const k=p.split('/')[1],opt=document.createElement('option');opt.value=k;opt.textContent=k;$('scene').append(opt)}
+  $('scene').disabled=false;await selectScene($('scene').value);
+}catch(err){status('停止: '+err.message);$('scene').disabled=true;$('play').disabled=true;console.error(err)}};
+</script>
+</html>
