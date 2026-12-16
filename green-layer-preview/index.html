@@ -95,7 +95,7 @@ async function selectScene(k){
   const v37=s.motion_candidates.filter(r=>r.origin==='V37'&&r.eligible&&r.kind!=='crystal').slice(0,3);
   for(const r of v37){
     const base=await bitmap(r.base_patch),detail=await bitmap(r.texture);
-    plate(base,...r.xy,...r.size,.6);const o=plate(detail,...r.xy,...r.size,.8,{transparent:true});
+    plate(base,...r.xy,...r.size,.6);const o=plate(detail,...r.xy,...r.size,.8,{transparent:true,add:r.kind==='light'});
     movers.push({obj:o,kind:r.kind==='light'?'light':'flow',limit:r.control?.max_xy_px||[0,5]});count++;
   }
   // A single new manual delta per scene. Its exact neutral reconstruction is documented in QA.json.
