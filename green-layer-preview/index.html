@@ -75,6 +75,30 @@ function plate(img,x,y,w,h,z,{opacity=1,transparent=false,add=false}={}){
   const obj={mesh,x,y,w,h,z};live.push(obj);return obj;
 }
 function move(obj,dx,dy){obj.mesh.position.set(obj.x+obj.w/2+dx,H-obj.y-obj.h/2-dy,obj.z)}
+// V37 local candidate: keep the mask anchored, move only the inner water/cloud texture.
+// This is a non-destructive motion study, NOT a verified detachable layer.
+function makeFlowSurface(img){
+  const w=img.width,h=img.height, canvas=document.createElement('canvas');
+  canvas.width=w;canvas.height=h;
+  const mask=document.createElement('canvas');mask.width=w;mask.height=h;
+  mask.getContext('2d').drawImage(img,0,0);
+  const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;tex.flipY=false;
+  return {canvas,ctx:canvas.getContext('2d'),mask,img,tex,w,h};
+}
+function advanceFlow(m,phase){
+  const q=m.flow;if(!q)return;
+  const water=m.path.includes('waterfall');
+  // Constrain the local displacement to original V37 test limits.
+  const span=water?9:6;
+  const shift=water?Math.floor(phase*6*span)%span:Math.sin(phase*Math.PI*2)*span;
+  const x=water?0:shift,y=water?shift:Math.sin(phase*Math.PI*2)*2;
+  const c=q.ctx;c.clearRect(0,0,q.w,q.h);c.globalCompositeOperation='source-over';
+  c.drawImage(q.img,x,y);
+  if(water){c.drawImage(q.img,0,y-q.h);c.drawImage(q.img,0,y+q.h)}
+  else{c.drawImage(q.img,x-q.w,y);c.drawImage(q.img,x+q.w,y)}
+  c.globalCompositeOperation='destination-in';c.drawImage(q.mask,0,0);
+  c.globalCompositeOperation='source-over';q.tex.needsUpdate=true;
+}
 let movers=[],keys={},currentScene='',blockIndex=0,playStarted=0,playFrom=0;
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 function layerKey(m){return m.path}
@@ -95,7 +119,7 @@ function pose(value){
     if(stored){apply(m,stored);continue}
     const v=Math.sin(phase*Math.PI*2);
     if(m.kind==='rigid')apply(m,{dx:m.limit[0]*v,dy:m.limit[1]*v,gain:1});
-    else if(m.kind==='flow')apply(m,{dx:0,dy:Math.min(5,m.limit[1]||5)*v,gain:1});
+    else if(m.kind==='flow'){move(m.obj,0,0);advanceFlow(m,phase)}
     else apply(m,{dx:0,dy:0,gain:clamp(1+.24*v,.35,1)});
   }
   const frames=flight?.scenes?.[currentScene]?.frames;
@@ -135,7 +159,14 @@ async function selectScene(k){
   for(const r of v37){
     const base=await bitmap(r.base_patch),detail=await bitmap(r.texture);
     plate(base,...r.xy,...r.size,.6);const o=plate(detail,...r.xy,...r.size,.8,{transparent:true,add:r.kind==='light'});
-    movers.push({obj:o,path:r.texture,kind:r.kind==='light'?'light':'flow',limit:r.control?.max_xy_px||[0,5]});count++;
+    let surface=null;
+    if(r.kind==='flow_water'||r.kind==='flow_cloud'){
+      surface=makeFlowSurface(detail);
+      o.mesh.material.map.dispose();o.mesh.material.map=surface.tex;
+      o.mesh.material.needsUpdate=true;
+    }
+    movers.push({obj:o,path:r.texture,kind:surface?'flow':r.kind==='light'?'light':'rigid',
+      flow:surface,limit:r.control?.max_xy_px||[0,5]});count++;
   }
   // A single new manual delta per scene. Its exact neutral reconstruction is documented in QA.json.
   const extra=s.motion_candidates.filter(r=>r.origin==='new_manual_missing_only').slice(0,1);
@@ -150,7 +181,7 @@ async function selectScene(k){
   $('flightinfo').textContent=flightSprite?'V26：'+k+' 0/90F':'V26：'+(flight?'C09・C10待ち':'未読込');
   pose(0);await renderer.render(scene3,camera);
   $('motion').disabled=false;$('play').disabled=false;
-  status(k+'：'+count+'層の動き候補（試写・未採用）。'+(flightSprite?'V26既存の飛翔90Fを仮接続。場面尺との音同期は未確認。':s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
+  status(k+'：'+count+'層の動き候補（水・雲の局所模様アニメ試験／未採用）。'+(flightSprite?'V26既存の飛翔90Fを仮接続。場面尺との音同期は未確認。':s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
     ' 固定マスクとHOLDは動かしません。美術品質は未判定。');
 }
 const protectedBlock=b=>index.protected_frames.some(([a,c])=>b.start<c&&b.end_exclusive>a);
