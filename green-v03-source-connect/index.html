@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net; img-src blob: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>GREEN V03 正式素材 WebGPU 接続（非生成）</title>
+<style>:root{color-scheme:light dark;font:16px system-ui}body{margin:0;padding:14px}main{max-width:680px;margin:auto}h1{font-size:1.4rem}section{border:1px solid #8887;border-radius:12px;padding:13px;margin:12px 0}button,input{font:inherit;max-width:100%}button{padding:10px;margin:5px 0;min-height:44px}pre{white-space:pre-wrap;overflow-wrap:anywhere}canvas{width:100%;height:auto;display:block}small{display:block}#stage{aspect-ratio:16/9;background:#111}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js"}}</script></head><body><main>
+<h1>GREEN素材接続 V03</h1><p>既存V09bを変更しない非生成の接続診断。ZIPをiPhone内で選択します。制作素材をサーバーに送信しません。</p>
+<section><label for="pack">正式ZIPを選択</label><input id="pack" type="file" accept=".zip,application/zip"><p><button id="verify">322素材のSHAを検証・WebGPU静止配置</button><button id="stop" disabled>検証を中止</button></p><p id="state" role="status">未実行</p><progress id="progress" max="322" value="0" style="width:100%"></progress></section>
+<section><h2>WebGPU配置プレビュー（動画生成なし）</h2><div id="stage"></div><p id="renderstatus">未確認</p></section>
+<section><h2>判定JSON</h2><button id="copy">コピー</button><pre id="report"></pre></section>
+<small>ZIPは118,816,409バイト。iPhoneのメモリ不足などで失敗する場合は、安全停止します。静止配置成功は動作・MP4再生・芸術PASSを意味しません。V37不適格素材は自動採用しません。O04 HOLD、V51 BLOCKを維持します。</small>
+</main><script type="module">
+const EXPECTED_SIZE=118816409;
+const EXPECTED_SHA="c837c66161bfe15110fad8393ecb70c951e49421838059ffcf587efda9c31895";
+const PARTS=["CORE","REFLECTION","RING_BACK","RING_FRONT","SHELL_BACK","SHELL_FRONT"];
+const STATES=["normal","receive","excited","awaken","afterglow"];
+const BAKED=new Set(["O01","O02","O06","O09","O10","O12"]);
+const $=id=>document.getElementById(id);
+let busy=false,cancelled=false,renderer=null,scene=null,geometry=null,materials=[],textures=[];
+const state=x=>{$("state").textContent=x;};
+const block=x=>{throw Error("BLOCK: "+x);};
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
+const sha=async b=>hex(await crypto.subtle.digest("SHA-256",b));
+const report={version:"GREEN_V03",status:"NOT_RUN",rendered_frames:0,video_generated:false,iphone:"UNVERIFIED",artistic:"UNVERIFIED"};
+function output(){ $("report").textContent=JSON.stringify(report,null,2); }
+const guard=()=>{if(cancelled)block("cancelled");};
+async function run(){
+ if(busy)return;busy=true;cancelled=false;$("verify").disabled=true;$("stop").disabled=false;
+ Object.assign(report,{status:"RUNNING",step:"file",verified_members:0,rendered_frames:0,video_generated:false,iphone:"UNVERIFIED",artistic:"UNVERIFIED"});output();
+ let z=null;
+ try{
+  const file=$("pack").files[0];if(!file)block("select one ZIP file");
+  if(file.name!=="GREEN_WEBGPU_24SCENE_LAYER_PACK_V01.zip"||file.size!==EXPECTED_SIZE)block("filename or size mismatch");
+  state("ZIP SHA-256を確認中");
+  const buf=await file.arrayBuffer();guard();
+  if(await sha(buf)!==EXPECTED_SHA)block("outer SHA-256 mismatch");
+  report.outer_sha256=EXPECTED_SHA;
+  const {default:JSZip}=await import("https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm");guard();
+  z=await JSZip.loadAsync(buf,{checkCRC32:true});guard();
+  const names=Object.keys(z.files).filter(k=>!z.files[k].dir);
+  if(names.length!==323||new Set(names).size!==323)block("ZIP member count or duplicate mismatch");
+  const read=async p=>{if(!z.files[p]||z.files[p].dir)block("missing member "+p);return z.files[p].async("uint8array");};
+  const jread=async p=>JSON.parse(new TextDecoder().decode(await read(p)));
+  const manifest=(await jread("MANIFEST.json")).files;
+  if(Object.keys(manifest).length!==322||!names.every(n=>n==="MANIFEST.json"||Object.hasOwn(manifest,n)))block("322 manifest mismatch");
+  const idx=await jread("scene_index.json");const qa=await jread("QA.json");
+  if(idx.fps!==30||idx.total_frames!==6748||idx.scene_count!==24||idx.scenes?.length!==24||idx.blocks?.length!==27)block("timeline mismatch");
+  if(!equal(idx.protected_frames,[[4282,4540],[4965,5700]])||!equal(idx.formal_hold,[4965,5532])||idx.protected_mp4_included!==false)block("protected/HOLD mismatch");
+  if(!idx.blocks.every((b,i)=>i===0?b.start===0:b.start===idx.blocks[i-1].end_exclusive)||idx.blocks[26].end_exclusive!==6748)block("timeline gap");
+  if(qa.full_independent_backgrounds!=="INCOMPLETE")block("background completeness invalid");
+  for(const [k,v] of Object.entries({originals:24,V34_fixed_masks:104,V36_V37_candidates:66,V36_V37_trial:49,V36_V37_hold:17,baked_electron_hold:6})){
+   if(qa.counts?.[k]!==v)block("QA count "+k);
+  }
+  for(const name of Object.keys(manifest)){
+   guard();
+   if(name.startsWith("/")||name.split("/").includes("..")||name.includes("\\"))block("unsafe path");
+   const bytes=await read(name);
+   if(bytes.byteLength!==manifest[name].bytes||await sha(bytes)!==manifest[name].sha256)block("member checksum "+name);
+   report.verified_members++;$("progress").value=report.verified_members;
+   if(report.verified_members%10===0){state("検証 "+report.verified_members+"/322");output();await new Promise(r=>setTimeout(r,0));}
+  }
+  if(await sha(await read("audio/original.mp3"))!=="219f6e957181f0fa0854a27e73ffd0f23b65f80eb7e318ecf5f0fc2ac8b30212")block("music mismatch");
+  const scenes=[];for(const path of idx.scenes){const s=await jread(path);if(!/^C\d\d$/.test(s.id)||s.baked_electron!==BAKED.has(s.id)||!manifest[s.original]||s.source_sha256!==manifest[s.original].sha256)block("scene originality mismatch");if(BAKED.has(s.id)&&s.electron_add_allowed!==false)block("baked electronic double draw");scenes.push(s);}
+  if(new Set(scenes.map(x=>x.id)).size!==24)block("duplicate scenes");
+  for(const p of PARTS)if(!manifest[idx.electron?.[p]])block("electron part "+p);
+  for(const s of STATES)if(!manifest[idx.electron?.["STATE_"+s]])block("electron state "+s);
+  report.status="SOURCE_VERIFIED";report.scenes=24;report.electron_parts=6;report.electron_states=5;report.held_layers=17;
+  output();state("WebGPU静止配置中");guard();
+  if(!window.isSecureContext||!navigator.gpu)block("WebGPU unavailable (Safari HTTPS required)");
+  const THREE=await import("three/webgpu");
+  if(THREE.REVISION!=="180")block("three revision mismatch");
+  const s=scenes.find(x=>x.id==="C09")||scenes[0];
+  const art=await read(s.original);
+  const makeTexture=async bytes=>{const blob=new Blob([bytes],{type:"image/png"});const bmp=await createImageBitmap(blob);const t=new THREE.Texture(bmp);t.needsUpdate=true;t.colorSpace=THREE.SRGBColorSpace;textures.push(t);return t;};
+  scene=new THREE.Scene();const camera=new THREE.OrthographicCamera(-8,8,4.5,-4.5,0.1,100);camera.position.z=10;
+  renderer=new THREE.WebGPURenderer({antialias:false});renderer.setSize(960,540);renderer.setPixelRatio(1);$("stage").replaceChildren(renderer.domElement);
+  const add=async(bytes,w,h,zpos)=>{const tex=await makeTexture(bytes);const g=new THREE.PlaneGeometry(w,h);const m=new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false});geometry=geometry||g;materials.push({g,m});const plane=new THREE.Mesh(g,m);plane.position.z=zpos;scene.add(plane);};
+  await add(art,16,9,0);
+  // Scene C09 may already contain an electron; never double-draw if baked or disallowed.
+  if(!s.baked_electron&&s.electron_add_allowed===true){
+   for(let i=0;i<PARTS.length;i++){const name=idx.electron[PARTS[i]];await add(await read(name),2.5,2.5,1+i*0.01);}
+  }
+  await renderer.init();await renderer.renderAsync(scene,camera);
+  report.status="WEBGPU_STATIC_PLACEMENT_UNVERIFIED_ON_IPHONE";report.static_render_submitted=true;
+  report.scene=s.id;report.electron_overlay=s.electron_add_allowed===true&&!s.baked_electron;
+  $("renderstatus").textContent="静止配置コマンド完了。見た目は作成者確認待ち。";
+  state("接続試験完了（実機と芸術品質は未確認）");
+ }catch(e){report.status="BLOCK";report.error=String(e);state(report.error);$("renderstatus").textContent="動作保証なし";}
+ finally{output();busy=false;$("verify").disabled=false;$("stop").disabled=true;z=null;}
+}
+$("verify").onclick=run;
+$("stop").onclick=()=>{cancelled=true;state("停止要求中");};
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText($("report").textContent);}catch{const r=document.createRange();r.selectNodeContents($("report"));getSelection().removeAllRanges();getSelection().addRange(r);}};
+output();
+</script></body></html>
