@@ -20,7 +20,7 @@
 <label>素材ZIPを追加 <input id="file" type="file" accept=".zip,application/zip" multiple></label>
 <label>場面 <select id="scene" disabled></select></label>
 <label>動き <input id="motion" type="range" min="0" max="100" value="0" disabled></label>
-<button id="play" disabled>連続再生</button>
+<button id="play" disabled>連続再生</button><p id="flightinfo">V26：未読込</p>
 <details id="editor"><summary>動きのJSON記録</summary>
 <label>レイヤー <select id="layer" disabled></select></label>
 <label>横移動 <input id="dx" type="range" min="-8" max="8" value="0" disabled></label>
@@ -147,6 +147,7 @@ async function selectScene(k){
   }
   $('layer').replaceChildren();movers.forEach((m,i)=>{const opt=document.createElement('option');opt.value=i;opt.textContent=(i+1)+' '+m.path.split('/').at(-2);$('layer').append(opt)});
   for(const name of ['layer','dx','dy','gain','record','save','copy'])$(name).disabled=!movers.length;
+  $('flightinfo').textContent=flightSprite?'V26：'+k+' 0/90F':'V26：'+(flight?'C09・C10待ち':'未読込');
   pose(0);await renderer.render(scene3,camera);
   $('motion').disabled=false;$('play').disabled=false;
   status(k+'：'+count+'層の動き候補（試写・未採用）。'+(flightSprite?'V26既存の飛翔90Fを仮接続。場面尺との音同期は未確認。':s.baked_electron?'電子は原画に焼き込み。追加表示なし。':'正式電子の飛翔経路は未接続。')+
@@ -165,7 +166,7 @@ async function tick(now){
     blockIndex++;await selectScene(next.scene_id);$('scene').value=next.scene_id;
     running=true;$('play').textContent='停止';playFrom=0;playStarted=performance.now();requestAnimationFrame(tick);return;
   }
-  const v=Math.round(f/Math.max(1,duration-1)*100);$('motion').value=String(v);pose(v);renderer.render(scene3,camera);requestAnimationFrame(tick);
+  const v=Math.round(f/Math.max(1,duration-1)*100);$('motion').value=String(v);pose(v);if(flightSprite)$('flightinfo').textContent='V26：'+currentScene+' '+Math.min(f+1,90)+'/90F';renderer.render(scene3,camera);requestAnimationFrame(tick);
 }
 $('play').onclick=()=>{
   if(running){running=false;$('play').textContent='連続再生';return}
