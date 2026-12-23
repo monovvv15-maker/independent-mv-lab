@@ -1,488 +1,100 @@
-<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; img-src blob:; media-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
-<title>スイレモ iPhone制作｜ローカルMP4</title>
-<style>body{font:16px system-ui;color:#19253a;margin:16px;background:#f5f7fc;line-height:1.55}main{max-width:580px;margin:auto}section{background:white;border:1px solid #dce3ee;border-radius:15px;padding:16px;margin:14px 0}h1{font-size:1.4rem;margin-bottom:5px}input,select,button,a.save{width:100%;box-sizing:border-box;font:inherit;min-height:40px}input[type=number],select{border:1px solid #b8c2d1;border-radius:8px;padding:8px}button,a.save{display:block;background:#225eac;color:white;border:0;border-radius:10px;padding:12px;text-align:center;text-decoration:none;font-weight:700;margin-top:12px}button:disabled{opacity:.45}button.stop{background:#a33442}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}video,progress{width:100%}small{display:block;color:#47556b}.notice{border-left:4px solid #225eac;padding-left:10px}[hidden]{display:none!important}</style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
-</head><body><main><h1>🍋 iPhone制作｜ローカルMP4</h1><p>iPhone内で手持ちの画像と音源を動画化する実験版 V01.1。WebGPU描画を原画像と照合し、不一致なら端末内Canvas描画へ切り替えます。AI画像生成・サーバー計算・ファイル送信なし。</p>
-<section><label>背景（PNG / JPEG）<input type="file" id="bg" accept="image/png,image/jpeg"></label><p><label>前景（任意・透過PNG）<input type="file" id="fg" accept="image/png"></label></p><p><label>音源（48kHz・16bit・ステレオPCM WAV）<input type="file" id="wav" accept=".wav,audio/wav"></label></p>
-<label>音源の開始秒<input id="startSec" type="number" value="0" min="0" step=".01"></label>
-<p><label>長さ<select id="length"><option value="6">6秒（最初の実機確認向け）</option><option value="15">15秒</option><option value="30">30秒</option><option value="full">音源の残り全尺（最大5分）</option></select></label></p>
-<label>動き<select id="move"><option value="still">静止（音付き画像）</option><option value="push">背景だけゆっくり寄る</option><option value="foreground">前景のみ左右に動かす（透過素材必須）</option></select></label>
-<button id="check">非動画プリフライト</button><button id="go" disabled>動画生成開始・続きから</button><button id="stop" class="stop" disabled>停止</button><p id="status" class="notice">入力を選んでください。</p><progress id="progress" value="0" max="1"></progress><video id="video" controls playsinline hidden></video><a id="save" class="save" download="suilemo_local.mp4" hidden>MP4を保存</a><button id="share" hidden>共有・ファイルに保存</button><pre id="report"></pre></section>
-<section><small>描画はSafariを前面にして行ってください。途中区間は作品入力のハッシュ別にローカル保存し、同じ素材・設定を選ぶと内容検査後に再開できます。保存済みの元ファイルや旧制作画面を上書きしません。実機での初回動画出力は未検証です。</small></section></main>
-<script>"use strict";
-// Derived from the existing independent-mv-lab V13 runtime; no extra renderer.
-// Project parameters come from the existing V05.4 mobile input.
-// Generic editor: no auto-generation; exact user click is required. Safari runtime QA pending.
-// Generation is allowed ONLY by an explicit local user start click after successful preflight.
-const W=1920,H=1080,FPS=30,SR=48000,FRAME_BYTES=W*H*4,THUMB_W=128,THUMB_H=72;
-const MAX_PART=12*1024*1024;
-const check=(ok,msg)=>{if(!ok)throw Error(msg)};
-function verifyPlan(plan){
- check(plan?.schema==="suilemo-common-engine-mobile-input-v1"&&plan.engine==="Sweet Lemonade MV Common Engine v1.0","wrong engine plan");
- const t=plan.timeline,x=plan.source;
- check(t.fps===FPS&&t.width===W&&t.height===H&&x.sample_rate===SR&&x.channels===2&&x.bits===16,"unsupported media profile");
- check(Number.isSafeInteger(x.pcm_frames)&&x.pcm_frames>0&&t.total_frames===Math.ceil(x.pcm_frames/SR*FPS-1e-9),"frame/sample mismatch");
- check(Array.isArray(t.checkpoint_parts)&&t.checkpoint_parts.length===Math.ceil(t.total_frames/180),"part count mismatch");
- const parts=t.checkpoint_parts.map((v,i)=>{
-  check(v.id===i&&v.start_frame===180*i&&v.end_frame_exclusive===Math.min(180*(i+1),t.total_frames),"checkpoint coverage");
-  return {id:i,start:v.start_frame,count:v.end_frame_exclusive-v.start_frame};
- });
- const audioBlocks=Math.ceil(x.pcm_frames/SR);
- return {parts,frames:t.total_frames,pcmFrames:x.pcm_frames,audioBlocks,estimated_storage_bytes:parts.length*MAX_PART+Math.ceil(x.pcm_frames/SR*8192000/8)+x.wav_bytes,approval:"HOLD",rendered:false};
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; img-src blob: data:; media-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'"><title>スイレモ iPhone 3D制作スタジオ</title><style>body{margin:0;font:16px system-ui;color:#eef2fc;background:#141824}main{max-width:840px;margin:auto;padding:16px}h1{font-size:1.5rem;margin:4px 0}section{background:#20283b;border:1px solid #354157;border-radius:13px;padding:14px;margin:12px 0}p{line-height:1.5;margin:8px 0}label{display:block;margin:10px 0}button,select,input{font:inherit;color:inherit}button,select{border:1px solid #8093b5;border-radius:8px;background:#2d415f;padding:10px;min-height:44px}button:disabled{opacity:.4}input[type=range]{width:100%}input[type=file]{width:100%;font-size:14px}canvas{width:100%;height:auto;aspect-ratio:16/9;background:#0a0b10;display:block;border-radius:6px}audio{width:100%;margin:8px 0}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}small{display:block;line-height:1.5;color:#cbd7e9}ol{padding-left:23px}li{margin:6px 0}li button{padding:4px 8px;min-height:36px;margin-left:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}a{color:#9cc9ff}strong{color:#fff}#status{padding-left:9px;border-left:3px solid #a9bfdc}[hidden]{display:none!important}</style><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script></head><body><main><h1>🍋 iPhone 3D制作スタジオ</h1><p>既存Blenderの立体・照明・モーションと音源をiPhone内で扱う。画像の拡大だけではありません。</p><section><label>制作プロジェクト（ZIPを一つだけ）<input id="project" type="file" accept=".zip,application/zip"></label><button id="open" disabled>プロジェクトを読み込む</button><p id="status">ZIPを選択してください。</p><small>素材・音源は端末内だけで読み込みます。正式MVの原画採用や動画生成は別工程です。</small></section><section id="workspace" hidden><strong id="projectTitle"></strong><p id="info"></p><canvas id="stage" width="960" height="540"></canvas><button id="preview">3Dプレビューを開く（動画生成なし）</button><audio id="audio" controls preload="metadata"></audio><p id="time">0.000 秒</p><input id="seek" type="range" min="0" value="0" step="1" disabled><div class="row"><button id="prev" disabled>◀ 1コマ</button><button id="next" disabled>1コマ ▶</button></div><label>カメラ視点<select id="camera" disabled></select></label><div class="row"><button id="add" disabled>この位置にカットを追加</button><button id="follow" disabled>編集済みカットで表示</button></div><label>全照明のプレビュー倍率 <output id="gainLabel">1.00</output><input id="gain" type="range" min="0.1" max="2" step="0.05" value="1" disabled></label><p>カット編集</p><ol id="cuts"></ol><button id="save" disabled>カメラ編集データを書き出す</button><small>本番MP4書き出しは採用原画・映像QAと実機の確認後。現在は実3D編集画面。</small></section><section><strong>実行記録</strong><pre id="report">プロジェクト未入力</pre></section></main><script type="module">
+
+// Imports exactly one local project. No upload, no external asset URI, no document execution.
+const check=(x,m)=>{if(!x)throw Error(m)};
+export async function hash(b){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),n=>n.toString(16).padStart(2,'0')).join('')}
+const limits={'manifest.json':100000,'scene.glb':100*1024*1024,'curves.json':8*1024*1024,'lights.json':1000000,'audio.wav':128*1024*1024};
+const expected=Object.keys(limits).sort(),td=new TextDecoder('utf-8',{fatal:true});
+export async function importProject(blob){
+ check(blob instanceof Blob&&blob.size<=150*1024*1024&&blob.size>=22,'プロジェクトZIPのサイズ不正');
+ const tailStart=Math.max(0,blob.size-65557),tail=new DataView(await blob.slice(tailStart).arrayBuffer());let e=-1;
+ for(let p=tail.byteLength-22;p>=0;p--)if(tail.getUint32(p,true)===0x06054b50&&p+22+tail.getUint16(p+20,true)===tail.byteLength){e=p;break}
+ check(e>=0&&tail.getUint16(e+4,true)===0&&tail.getUint16(e+6,true)===0,'ZIP終端不正');const count=tail.getUint16(e+10,true),size=tail.getUint32(e+12,true),off=tail.getUint32(e+16,true);check(count===expected.length&&tail.getUint16(e+8,true)===count&&off+size===tailStart+e&&size<100000,'ZIP目録不正');
+ const cd=new DataView(await blob.slice(off,off+size).arrayBuffer()),entries=new Map();let p=0;
+ for(let i=0;i<count;i++){
+  check(p+46<=size&&cd.getUint32(p,true)===0x02014b50,'ZIP目録不正');let flags=cd.getUint16(p+8,true),method=cd.getUint16(p+10,true),compressed=cd.getUint32(p+20,true),plain=cd.getUint32(p+24,true),nl=cd.getUint16(p+28,true),el=cd.getUint16(p+30,true),cl=cd.getUint16(p+32,true),lo=cd.getUint32(p+42,true);check(p+46+nl+el+cl<=size,'ZIP項目範囲');let name=td.decode(new Uint8Array(cd.buffer,p+46,nl));check(expected.includes(name)&&!entries.has(name)&&!(flags&1)&&[0,8].includes(method)&&plain>0&&plain<=limits[name]&&compressed>0&&lo+30<=off,'ZIP項目不正 '+name);entries.set(name,{method,plain,compressed,lo});p+=46+nl+el+cl;
+ }
+ check(p===size&&expected.every(n=>entries.has(n)),'ZIP項目不足');
+ async function unzip(name){let x=entries.get(name),h=new DataView(await blob.slice(x.lo,x.lo+30).arrayBuffer());check(h.getUint32(0,true)===0x04034b50&&h.getUint16(8,true)===x.method,'ZIPローカルヘッダ不正');let nl=h.getUint16(26,true),el=h.getUint16(28,true),start=x.lo+30+nl+el;check(start+x.compressed<=off&&td.decode(await blob.slice(x.lo+30,x.lo+30+nl).arrayBuffer())===name,'ZIPローカル名不一致');let part=blob.slice(start,start+x.compressed),b;
+  if(x.method===0)b=await part.arrayBuffer();else{let s=part.stream().pipeThrough(new DecompressionStream('deflate-raw')),r=s.getReader(),out=new Uint8Array(x.plain),pos=0;try{while(true){let {done,value}=await r.read();if(done)break;check(pos+value.byteLength<=x.plain,'展開容量超過');out.set(value,pos);pos+=value.byteLength;}}finally{await r.cancel().catch(()=>{});}check(pos===x.plain,'展開サイズ不一致');b=out.buffer;}check(b.byteLength===x.plain,'ZIPサイズ不一致');return b;
+ }
+ const m=JSON.parse(td.decode(await unzip('manifest.json')));check(m.schema==='suilemo-native-studio-v1'&&m.asset_status==='TECHNICAL_ONLY_ART_HOLD'&&m.fps===30&&Number.isInteger(m.pcm_frames)&&m.frames===Math.ceil(m.pcm_frames/1600)&&m.frames<=9000,'制作設定不一致');
+ const out={manifest:m};for(let name of ['scene.glb','curves.json','lights.json','audio.wav']){let meta=m.project_files?.[name],b=await unzip(name);check(meta?.bytes===b.byteLength&&await hash(b)===meta.sha256,'元データSHA不一致 '+name);out[name]=b;}
+ const glb=new DataView(out['scene.glb']);check(glb.getUint32(0,true)===0x46546c67&&glb.getUint32(4,true)===2&&glb.getUint32(8,true)===glb.byteLength&&glb.getUint32(16,true)===0x4e4f534a&&20+glb.getUint32(12,true)<=glb.byteLength,'GLBヘッダ不正');const g=JSON.parse(td.decode(new Uint8Array(glb.buffer,20,glb.getUint32(12,true))));check((g.buffers||[]).every(b=>!b.uri)&&(g.images||[]).every(i=>!i.uri),'GLB外部ファイルは禁止');
+ out.curves=JSON.parse(td.decode(out['curves.json']));out.lights=JSON.parse(td.decode(out['lights.json']));check(out.curves.timeline?.total_frames===m.frames&&out.curves.timeline?.fps===m.fps,'モーション時刻不一致');delete out['curves.json'];delete out['lights.json'];
+ out.cameras=g.nodes.filter(n=>n.camera!==undefined).map(n=>n.name);check(m.initial_cuts?.[0]?.frame===0&&out.cameras.includes(m.initial_cuts[0].camera),'カメラ未設定');return out;
 }
-function frameInPart(part,ts,first){const x=(ts-first)*FPS,n=Math.round(x);check(Math.abs(x-n)<0.015&&n>=0&&n<part.count,"off-grid segment timestamp");return n;}
-function audioBlockShape(plan,sec){const start=sec*SR;check(Number.isInteger(sec)&&sec>=0&&start<plan.pcmFrames,"audio block index");return {start,count:Math.min(SR,plan.pcmFrames-start)};}
-const delay=()=>new Promise(r=>setTimeout(r,0));
-const deadline=(p,ms,label)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(label+" timeout")),ms);Promise.resolve(p).then(v=>{clearTimeout(timer);resolve(v)},e=>{clearTimeout(timer);reject(e)})});
-const hashBytes=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
-function reduceRGBA(p){
- check(p.length===FRAME_BYTES,"wrong RGBA size");
- const a=new Uint8Array(THUMB_W*THUMB_H);
- for(let y=0;y<THUMB_H;y++)for(let x=0;x<THUMB_W;x++){
-  let sum=0;for(let dy=0;dy<15;dy++)for(let dx=0;dx<15;dx++){
-   const i=((y*15+dy)*W+x*15+dx)*4;
-   sum+=.299*p[i]+.587*p[i+1]+.114*p[i+2];
-  }a[y*THUMB_W+x]=Math.round(sum/225);
- }return a;
+export function editCuts(cuts,frame,camera,frames,cameras){check(Number.isInteger(frame)&&frame>=0&&frame<frames&&cameras.includes(camera),'カット入力不正');let n=cuts.filter(c=>c.frame!==frame);n.push({frame,camera});n.sort((a,b)=>a.frame-b.frame);check(n[0].frame===0,'先頭カットなし');return n;}
+export function cameraFor(cuts,frame){let n=cuts[0];for(const c of cuts){if(c.frame>frame)break;n=c;}return n.camera}
+
+// Existing V13 scene-provider port; accepts exact Blender data, not artwork approval.
+function requireThat(x,m){if(!x)throw Error(m)}
+function interpolate(keys,f){if(f<=keys[0][0])return keys[0][1];if(f>=keys.at(-1)[0])return keys.at(-1)[1];let a=0,b=keys.length-1;while(b-a>1){let m=(a+b)>>1;if(keys[m][0]<=f)a=m;else b=m}const [x,y]=keys[a],[u,v]=keys[b];return y+(v-y)*(f-x)/(u-x)}
+export function bindMotion({curves,cameras,materials,morphs,lights,initialEmission}){
+ const names=['POV01_YELLOW','POV02_PINK','POV03_GREEN','POV04_DIRECTOR','POV05_LUNA'];
+ requireThat(names.every(n=>cameras.has(n)), '5 native viewpoints missing');
+ for(const x of curves.lights)requireThat(lights.has(x.id)&&x.curves.length===1&&x.curves[0][0]==='energy','native light mismatch '+x.id);
+ for(const x of curves.crowd_emission)requireThat(materials.has(x.id)&&initialEmission.has(x.id)&&initialEmission.get(x.id).source>0,'native material mismatch '+x.id);
+ const groups=curves.penlight.groups.map(g=>{const o=morphs.get(g.id);requireThat(o&&g.poses.length===g.curves.length,'native morph group mismatch '+g.id);return {o,tracks:g.poses.map(p=>{let idx=o.morphTargetDictionary[p.id],k=g.curves.find(c=>c[0].includes('["'+p.id+'"]'));requireThat(Number.isInteger(idx)&&k&&idx>=0&&idx<o.morphTargetInfluences.length,'native morph target mismatch '+p.id);return {idx,keys:k[2]}})}});
+ return {names,apply(frame,cameraName){requireThat(Number.isInteger(frame)&&frame>=0&&frame<curves.timeline.total_frames&&cameras.has(cameraName),'native timeline/camera');let f=frame+1;
+ for(const x of curves.lights)lights.get(x.id).power=interpolate(x.curves[0][2],f);
+ for(const x of curves.crowd_emission){let b=initialEmission.get(x.id);materials.get(x.id).emissiveIntensity=b.output*interpolate(x.curves[0][2],f)/b.source}
+ for(const {o,tracks} of groups)for(const t of tracks)o.morphTargetInfluences[t.idx]=interpolate(t.keys,f);
+ return cameras.get(cameraName);
+ }};
+}
+export async function openNativeProvider({T,renderer,glb,curves,lightSource,sourceManifest,cameraAt,configurePost}){
+ requireThat(T.REVISION==='180'&&renderer.backend?.isWebGPUBackend&&glb instanceof ArrayBuffer,'existing WebGPU r180 required');
+ const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+ requireThat(await sha(glb)===sourceManifest.glb_sha256,'native GLB source SHA mismatch');
+ const [{GLTFLoader},{RectAreaLightTexturesLib}]=await Promise.all([import('three/addons/loaders/GLTFLoader.js'),import('three/addons/lights/RectAreaLightTexturesLib.js')]);
+ // Native Blender AREA/DISK lights are omitted by glTF. Preserve their measured curve,
+ // transform, color and equal-area footprint using r180 rectangular area-light approximation.
+ // Watts-to-lumens calibration, shadows and final appearance remain unverified.
+ T.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init());
+ const model=await new GLTFLoader().parseAsync(glb,'');const scene=model.scene, parser=model.parser, cameras=new Map(),materials=new Map(),morphs=new Map(),lights=new Map(),initialEmission=new Map();
+ for(const [obj,a] of parser.associations){if(Number.isInteger(a.nodes)){let n=parser.json.nodes[a.nodes]?.name;if(obj.isCamera)cameras.set(n,obj);if(obj.morphTargetDictionary)morphs.set(n,obj);else if(obj.isObject3D)obj.traverse(c=>{if(c.morphTargetDictionary&&!morphs.has(n))morphs.set(n,c)})}if(Number.isInteger(a.materials)&&obj.isMaterial)materials.set(parser.json.materials[a.materials].name,obj)}
+ for(const x of lightSource){requireThat(x.type==='AREA'&&x.shape==='DISK','unsupported native light '+x.id);let side=x.size*Math.sqrt(Math.PI)/2;const light=new T.RectAreaLight(new T.Color().setRGB(...x.color),1,side,side);light.name=x.id;const mat=new T.Matrix4().fromArray(x.world_matrix_colmajor);mat.decompose(light.position,light.quaternion,light.scale);light.power=x.energy_w;scene.add(light);lights.set(x.id,light)}
+ for(const x of curves.crowd_emission){let m=materials.get(x.id);requireThat(m?.isMeshStandardMaterial,'native emissive material missing '+x.id);initialEmission.set(x.id,{source:x.curves[0][2][0][1],output:m.emissiveIntensity})}
+ const binding=bindMotion({curves,cameras,materials,morphs,lights,initialEmission});const camera=new T.PerspectiveCamera(50,16/9,.1,1000);scene.updateMatrixWorld(true);
+ function pose(f){const c=binding.apply(f,cameraAt(f));requireThat(c.isPerspectiveCamera,'camera type mismatch');c.updateWorldMatrix(true,false);c.matrixWorld.decompose(camera.position,camera.quaternion,camera.scale);camera.fov=c.fov;camera.near=c.near;camera.far=c.far;camera.aspect=16/9;camera.updateProjectionMatrix();camera.updateMatrixWorld(true)}
+ const post=configurePost?await configurePost({T,renderer,scene,camera}):{render:()=>renderer.render(scene,camera)};
+ return {scene,camera,pose,post,binding,backend:'existing-v13-native-gltf',effects:{real_camera:8,real_morph_groups:4,light_curves:17,light_geometry:'equal-area rect approximation; not calibrated'},captureContext:{T,renderer,device:renderer.backend.device,post,pose,camera},async preflight(f){pose(f);await renderer.compileAsync(scene,camera);return {compiled:true,rendered:false}},async frame(f){pose(f);post.render();await renderer.waitForGPU()},destroy(){post.dispose?.();scene.traverse(o=>{o.geometry?.dispose();if(o.material){let ms=Array.isArray(o.material)?o.material:[o.material];for(const m of ms)m.dispose()}});scene.clear()}};
+}
+// Wiring to the existing V13 runtime. Require real per-work final QA and explicit user start.
+// This adapter does NOT invoke execute() and cannot bypass existing generation gates.
+export function wireExistingV13({createV13Ports,plan,opts,initRenderer,T,glb,curves,lightSource,sourceManifest,cameraAt,configurePost}){
+ requireThat(typeof createV13Ports==='function'&&typeof initRenderer==='function','existing engine hooks missing');
+ requireThat(typeof opts.userStartGate==='function'&&typeof opts.projectRawQA==='function'&&typeof opts.projectDecodedQA==='function'&&typeof opts.finalQA==='function','existing generation and work-specific QA gates mandatory');
+ return createV13Ports(plan,{...opts,sceneProvider:async()=>{
+  requireThat(opts.userStartGate()===true,'explicit generation start required');
+  const renderer=await initRenderer(T),device=renderer.backend.device;let provider;
+  try{provider=await openNativeProvider({T,renderer,glb,curves,lightSource,sourceManifest,cameraAt,configurePost})}catch(e){renderer.dispose();device.destroy();throw e}
+  let lost=false,gpuError='';device.lost.then(()=>{lost=true});const error=e=>{gpuError=e.error?.message||'WebGPU error'};device.addEventListener('uncapturederror',error);
+  const dispose=provider.destroy;provider.captureContext={...provider.captureContext,get lost(){return lost},get gpuError(){return gpuError}};
+  provider.destroy=()=>{device.removeEventListener('uncapturederror',error);try{dispose()}finally{renderer.dispose();device.destroy()}};return provider;
+ }});
 }
 
-function thumb(source){
- const q=document.createElement("canvas");q.width=THUMB_W;q.height=THUMB_H;
- const ctx=q.getContext("2d",{willReadFrequently:true});ctx.drawImage(source,0,0,THUMB_W,THUMB_H);
- const p=ctx.getImageData(0,0,THUMB_W,THUMB_H).data,a=new Uint8Array(THUMB_W*THUMB_H);
- for(let i=0;i<a.length;i++){const k=i*4;a[i]=Math.round(.299*p[k]+.587*p[k+1]+.114*p[k+2]);}
- q.width=1;q.height=1;return a;
-}
-function mad(a,b){check(a?.length===THUMB_W*THUMB_H&&b?.length===a.length,"missing visual thumbnail");let sum=0;for(let i=0;i<a.length;i++)sum+=Math.abs(a[i]-b[i]);return sum/a.length;}
-function visualStats(a){let sum=0,sq=0;for(const x of a){sum+=x;sq+=x*x;}const mean=sum/a.length;return {mean,sd:Math.sqrt(Math.max(0,sq/a.length-mean*mean))};}
-const round=x=>Number(x.toFixed(3));
-const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("");
-async function configSignature(c){
- check(c&&c.description&&c.codec&&c.codedWidth===W&&c.codedHeight===H,"missing AVC decoder config");
- const desc=c.description instanceof ArrayBuffer?new Uint8Array(c.description):new Uint8Array(c.description.buffer,c.description.byteOffset,c.description.byteLength);
- return JSON.stringify([c.codec,c.codedWidth,c.codedHeight,c.displayAspectWidth??null,c.displayAspectHeight??null,c.colorSpace?.primaries??null,c.colorSpace?.transfer??null,c.colorSpace?.matrix??null,c.colorSpace?.fullRange??null,await sha256(new Blob([desc]))]);
-}
+const $=id=>document.getElementById(id);let project=null,provider=null,renderer=null,url=null,cuts=[],override=null,frame=0,running=false,opening=false,pending=false,renderLoop=false,gain=1;
+const status=x=>{$('status').textContent=x},report=x=>{$('report').textContent=JSON.stringify(x,null,2)};
+const labels={POV01_YELLOW:'🟡 黄色',POV02_PINK:'🩷 ピンク',POV03_GREEN:'🟢 緑',POV04_DIRECTOR:'監督',POV05_LUNA:'Luna（照明・音響）'};
+function reject(e){status('中断：'+(e?.message??e));report({status:'BLOCK',error:String(e?.message??e),video_generated:false})}
+function controls(on){for(let id of ['seek','prev','next','camera','add','follow','save','gain'])$(id).disabled=!on;}
+function key(){return 'suilemo-native-cuts-v1-'+project.manifest.project_files['scene.glb'].sha256}
+function validateEdits(x){if(!x||!Array.isArray(x.cuts)||x.cuts.length>2000||!Number.isFinite(x.gain)||x.gain<.1||x.gain>2)throw Error('編集設定不正');let r=[project.manifest.initial_cuts[0]];for(const c of x.cuts)r=editCuts(r,c.frame,c.camera,project.manifest.frames,project.cameras);return {cuts:r,gain:x.gain}}
+function persist(){try{localStorage.setItem(key(),JSON.stringify({cuts,gain}))}catch(e){status('端末への自動保存不可。編集データ書き出しは利用可能。')}}
+function cutList(){const list=$('cuts');list.replaceChildren();for(const c of cuts){const li=document.createElement('li');li.textContent=(c.frame/30).toFixed(3)+'秒　'+(labels[c.camera]??c.camera);const jump=document.createElement('button');jump.textContent='移動';jump.onclick=()=>seek(c.frame);li.appendChild(jump);if(c.frame!==0){const del=document.createElement('button');del.textContent='削除';del.onclick=()=>{cuts=cuts.filter(x=>x.frame!==c.frame);persist();cutList();schedule()};li.appendChild(del)}list.appendChild(li)}}
+function currentCamera(f){return override??cameraFor(cuts,f)}
+function seek(f){frame=Math.max(0,Math.min(project.manifest.frames-1,Math.round(f)));$('audio').currentTime=frame/30;$('seek').value=frame;$('time').textContent=(frame/30).toFixed(3)+' 秒 / '+frame+' F';schedule()}
+async function dispose(){running=false;pending=false;$('audio').pause();if(provider){provider.destroy();provider=null}if(renderer){try{renderer.backend.device?.destroy()}finally{renderer.dispose();renderer=null}}}
+$('project').addEventListener('change',()=>{$('open').disabled=!$('project').files[0]||opening});
+$('open').onclick=async()=>{if(opening||!$('project').files[0])return;opening=true;$('open').disabled=true;controls(false);$('workspace').hidden=true;try{await dispose();if(url)URL.revokeObjectURL(url);status('プロジェクトの全データを照合中…');project=await importProject($('project').files[0]);cuts=project.manifest.initial_cuts.slice();gain=1;override=null;frame=0;try{const x=validateEdits(JSON.parse(localStorage.getItem(key())));cuts=x.cuts;gain=x.gain}catch{}$('gain').value=gain;$('gainLabel').textContent=gain.toFixed(2);
+ const audioType='audio/wav';url=URL.createObjectURL(new Blob([project['audio.wav']],{type:audioType}));$('audio').src=url;$('projectTitle').textContent=project.manifest.title;$('info').textContent=project.cameras.length+'カメラ・'+project.curves.lights.length+'照明・'+project.curves.penlight.groups.reduce((n,g)=>n+g.count,0)+'本のペンライト・'+(project.manifest.pcm_frames/48000).toFixed(3)+'秒';$('seek').max=project.manifest.frames-1;$('camera').replaceChildren();for(const c of project.cameras){const o=document.createElement('option');o.value=c;o.textContent=labels[c]??c;$('camera').appendChild(o)}$('camera').value=currentCamera(0);cutList();$('workspace').hidden=false;$('preview').disabled=false;status('入力全部OK。一つのZIPから読み込み完了。3Dプレビューを開けます。');report({status:'PROJECT_INPUT_VALIDATED',video_generated:false,frames:project.manifest.frames,cameras:project.cameras,source_verified:true,gpu_compiled:false});}catch(e){reject(e)}finally{opening=false;$('open').disabled=!$('project').files[0]}};
+$('preview').onclick=async()=>{if(opening||!project)return;opening=true;$('preview').disabled=true;status('実3DシーンをWebGPUへ接続中…');try{await dispose();if(!navigator.gpu)throw Error('このSafariはWebGPU非対応');const T=await import('three/webgpu');renderer=new T.WebGPURenderer({canvas:$('stage'),alpha:false,antialias:true,powerPreference:'high-performance'});renderer.setPixelRatio(1);renderer.setSize(960,540,false);renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=.78;renderer.outputColorSpace=T.SRGBColorSpace;await renderer.init();if(!renderer.backend?.isWebGPUBackend)throw Error('WebGPU実機接続未成立');provider=await openNativeProvider({T,renderer,glb:project['scene.glb'],curves:project.curves,lightSource:project.lights,sourceManifest:{glb_sha256:project.manifest.project_files['scene.glb'].sha256},cameraAt:currentCamera});await provider.preflight(frame);running=true;controls(true);status('3Dプレビュー起動。音楽に合わせてカメラを編集できます。');report({status:'NATIVE_WEBGPU_COMPILED',scene_provider:provider.backend,frames:project.manifest.frames,cameras:project.cameras,video_generated:false,art_status:project.manifest.asset_status});schedule();}catch(e){reject(e);await dispose();$('preview').disabled=false}finally{opening=false}};
+function schedule(){if(!provider||!running||document.hidden)return;pending=true;if(renderLoop)return;renderLoop=true;requestAnimationFrame(draw)}
+async function draw(){try{if(!provider||!running||document.hidden)return;pending=false;if(!$('audio').paused)frame=Math.min(project.manifest.frames-1,Math.floor($('audio').currentTime*30));provider.pose(frame);provider.scene.traverse(o=>{if(o.isRectAreaLight)o.power*=gain});provider.post.render();await renderer.waitForGPU();$('seek').value=frame;$('time').textContent=(frame/30).toFixed(3)+' 秒 / '+frame+' F';$('camera').value=currentCamera(frame);if(!$('audio').paused)pending=true;}catch(e){reject(e);running=false;$('audio').pause();}finally{renderLoop=false;if(pending&&running&&!document.hidden)schedule()}}
+$('seek').oninput=e=>seek(Number(e.target.value));$('prev').onclick=()=>seek(frame-1);$('next').onclick=()=>seek(frame+1);$('audio').addEventListener('play',()=>{if(!provider){$('audio').pause();return}schedule()});$('audio').addEventListener('seeked',()=>{if(project&&!opening){frame=Math.min(project.manifest.frames-1,Math.floor($('audio').currentTime*30+1e-6));schedule()}});document.addEventListener('visibilitychange',()=>{if(document.hidden)$('audio').pause();else schedule()});
+$('camera').onchange=e=>{override=e.target.value;schedule()};$('add').onclick=()=>{cuts=editCuts(cuts,frame,currentCamera(frame),project.manifest.frames,project.cameras);override=null;persist();cutList();schedule()};$('follow').onclick=()=>{override=null;schedule()};$('gain').oninput=e=>{gain=Number(e.target.value);$('gainLabel').textContent=gain.toFixed(2);persist();schedule()};$('save').onclick=()=>{const x={schema:'suilemo-native-camera-edit-v1',source_sha:project.manifest.project_files['scene.glb'].sha256,fps:30,cuts,gain};const b=new Blob([JSON.stringify(x,null,2)],{type:'application/json'}),u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download='SUILEMO_CAMERA_EDIT.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),10000)};
 
-function summary(a){if(!a?.length)return null;const b=[...a].sort((x,y)=>x-y);return {mean_ms:Number((a.reduce((s,x)=>s+x,0)/a.length).toFixed(2)),p95_ms:Number(b[Math.min(b.length-1,Math.floor(b.length*.95))].toFixed(2)),max_ms:Number(b[b.length-1].toFixed(2))};}
-function parseWav(bytes,expectedFrames=11982720){const d=new DataView(bytes),four=p=>String.fromCharCode(...new Uint8Array(bytes,p,4)),u=p=>d.getUint32(p,true);check(bytes.byteLength>=44&&four(0)==="RIFF"&&four(8)==="WAVE"&&u(4)+8===bytes.byteLength,"RIFF header");let fmt=null,data=null;
- for(let p=12;p<bytes.byteLength;){check(p+8<=bytes.byteLength,"truncated WAV chunk");const type=four(p),size=u(p+4),start=p+8,end=start+size;check(end+(size&1)<=bytes.byteLength,"WAV chunk bounds");if(type==="fmt "){check(!fmt&&size>=16,"WAV fmt");fmt={format:d.getUint16(start,true),channels:d.getUint16(start+2,true),rate:u(start+4),byteRate:u(start+8),align:d.getUint16(start+12,true),bits:d.getUint16(start+14,true)};}if(type==="data"){check(!data,"duplicate WAV data");data={start,size};}p=end+(size&1);}
- check(fmt&&data&&fmt.format===1&&fmt.channels===2&&fmt.rate===SR&&fmt.byteRate===SR*4&&fmt.align===4&&fmt.bits===16&&data.size===expectedFrames*4,"WAV PCM format/count");return {...fmt,frames:data.size/4,offset:data.start};
-}
-function slicePCM(bytes,meta,start,count){check(start>=0&&count>0&&start+count<=meta.frames,"PCM slice bounds");const d=new DataView(bytes,meta.offset+start*4,count*4),a=[new Float32Array(count),new Float32Array(count)];for(let k=0;k<count;k++)for(let c=0;c<2;c++)a[c][k]=d.getInt16(4*k+2*c,true)/32768;return a;}
-
-async function prepareVerifiedWAV(plan,bytes){
- const shape=verifyPlan(plan),x=plan.source;
- check(bytes instanceof ArrayBuffer&&bytes.byteLength===x.wav_bytes,"original WAV size");
- const digest=await hashBytes(bytes);check(digest===x.wav_sha256,"original WAV SHA");
- const meta=parseWav(bytes,x.original_pcm_frames??shape.pcmFrames);check(Number.isSafeInteger(x.start_sample??0)&&(x.start_sample??0)>=0&&(x.start_sample??0)+shape.pcmFrames<=meta.frames,"selected WAV interval");
- return {sourceBytes:bytes,sourceMeta:meta,verifiedInput:{source_wav_verified:true,wav_sha256:digest}};
-}
-function directCaptureAdapter(ctx,part,onProgress=()=>{}){const {T,renderer,device,post,pose,camera,focusDepth,reference}=ctx;return {async diagnose(guard,data,consume,id){
-    const prior=renderer.getRenderTarget(),bytes=W*H*4;
-    check(W*4%256===0&&bytes===8294400,"unexpected diagnostic dimensions");
-    let rt=null,staging=null;
-    const frames=[],details=[],renderTimes=[],readTimes=[];let canvasFallback=false,fallbackReason=null;data.gpu.frames=details;
-    try{
-      rt=new T.RenderTarget(W,H,{format:T.RGBAFormat,type:T.UnsignedByteType,colorSpace:T.NoColorSpace,depthBuffer:false,stencilBuffer:false,samples:0,generateMipmaps:false});
-      staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
-      renderer.setRenderTarget(rt);
-      for(let j=0;j<part.count;j++){
-        guard();check(!ctx.lost&&!ctx.gpuError,ctx.gpuError||"device lost");
-        const index=part.start+j;let t=performance.now();pose(index);
-        const ref=reference(index),refSmall=ref.small;
-        let mapped=false,pixels,small,sourceMAD=0,backend="webgpu";
-        try{
-          if(!canvasFallback){
-            post.render();await deadline(renderer.waitForGPU(),20000,"diagnostic GPU completion");renderTimes.push(performance.now()-t);guard();t=performance.now();
-            const tex=renderer.backend.get(rt.texture).texture;
-            check(tex&&tex.format==="rgba8unorm"&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"unexpected GPU target format/usage");
-            const cmd=device.createCommandEncoder();
-            cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});
-            device.queue.submit([cmd.finish()]);
-            await deadline(staging.mapAsync(GPUMapMode.READ),20000,"diagnostic map");mapped=true;readTimes.push(performance.now()-t);guard();
-            pixels=new Uint8Array(staging.getMappedRange());small=reduceRGBA(pixels);sourceMAD=mad(small,refSmall);
-            const sa=visualStats(small),sb=visualStats(refSmall);
-            if(sourceMAD>8||Math.abs(sa.mean-sb.mean)>6||(sb.sd>2&&sa.sd<sb.sd*.5)){
-              canvasFallback=true;fallbackReason={frame:index,source_mad:round(sourceMAD),gpu_mean:round(sa.mean),gpu_sd:round(sa.sd),reference_mean:round(sb.mean),reference_sd:round(sb.sd)};
-            }
-          }
-          if(canvasFallback){pixels=ref.pixels;small=reduceRGBA(pixels);sourceMAD=mad(small,refSmall);backend="canvas2d";}
-          check(pixels?.length===FRAME_BYTES&&sourceMAD<=8,"原画と描画が一致しません: "+JSON.stringify({frame:index,source_mad:sourceMAD,backend}));
-          const stats=visualStats(small),hash=await deadline(hashBytes(pixels),10000,"pixel SHA");guard();
-          details.push({local_frame:j,global_frame:index,timestamp_s:index/FPS,camera:camera.position.toArray(),focus_depth:focusDepth?.value??null,sha256:hash,mean:round(stats.mean),sd:round(stats.sd),source_mad:round(sourceMAD),backend,adjacent_mad:j?round(mad(frames[j-1],small)):null});
-          frames.push(small);
-          if(consume)await consume(pixels,small,j,hash);guard();
-        }finally{if(mapped&&staging.mapState==="mapped")staging.unmap();}
-        check(!ctx.lost&&!ctx.gpuError,ctx.gpuError||"device lost");
-        onProgress(part.start+j+1);if(j%10===0){await delay();}if(j>0&&j%30===0)await new Promise(r=>setTimeout(r,80));
-      }
-      const motion=details.slice(1).map(x=>x.adjacent_mad);
-      return {status:details.every(x=>x.sd>2)&&motion.every(x=>x>=.1)?"NORMAL":"ABNORMAL",frames:details,copy_bytes:bytes*part.count,render_timing:summary(renderTimes),readback_timing:summary(readTimes),explicit_target_and_staging_bytes:bytes*2,format:"rgba8unorm",fallback_reason:fallbackReason,backend:canvasFallback?"canvas2d_fallback":"webgpu",qualification:"source-composition verified"};
-    }finally{renderer.setRenderTarget(prior);if(staging){if(staging.mapState==="mapped")staging.unmap();staging.destroy();}rt?.dispose();}
-  }};}
-
-function createV13Ports(plan,opts={}){
- const shape=verifyPlan(plan),{sceneProvider,projectRawQA,projectDecodedQA,getPart,putPart,onProgress=()=>{},sourceBytes,sourceMeta,identity,recipe,finalQA,verifiedInput}=opts;
- const RECIPE=recipe,IDENTITY=identity;
- function generationGate(){check(typeof opts.userStartGate==="function"&&opts.userStartGate()===true,"HOLD: press the explicit video generation button after successful preflight");}
- function validRecord(r,id){
-  const part=shape.parts[id];return !!part&&r?.id===id&&r.recipe===RECIPE&&r.identity===IDENTITY&&r.start===part.start&&r.count===part.count&&r.blob instanceof Blob&&r.blob.size===r.bytes&&r.bytes>1024&&r.bytes<=MAX_PART&&/^[0-9a-f]{64}$/.test(r.sha256);
- }
- function audioBuffer(sec){const {start,count}=audioBlockShape(shape,sec);check(sourceBytes instanceof ArrayBuffer&&sourceMeta?.frames>=(plan.source.start_sample??0)+shape.pcmFrames,"source PCM mismatch");const p=slicePCM(sourceBytes,sourceMeta,(plan.source.start_sample??0)+start,count);const b=new AudioBuffer({length:count,numberOfChannels:2,sampleRate:SR});for(let ch=0;ch<2;ch++)b.copyToChannel(p[ch],ch);return b;}
- async function persist(rec,q){rec.packet_hashes=q.hashes;await putPart(rec);const r=await getPart(rec.id);check(validRecord(r,rec.id)&&await sha256(r.blob)===rec.sha256&&JSON.stringify(r.packet_hashes)===JSON.stringify(q.hashes),"checkpoint readback mismatch");}
-async function inspectPart(m,r,id,guard){
- const part=shape.parts[id],SEG=part.count,SEGSEC=SEG/FPS;
- check(validRecord(r,id),"invalid checkpoint "+id);check(await sha256(r.blob)===r.sha256,"checkpoint SHA mismatch "+id);
- const input=new m.Input({source:new m.BlobSource(r.blob),formats:m.ALL_FORMATS});
- try{
-  const v=await input.getPrimaryVideoTrack();check(v&&!(await input.getPrimaryAudioTrack()),"segment track mismatch");
-  const sig=await configSignature(await v.getDecoderConfig());
-  check(await v.getCodec()==="avc"&&await v.getDisplayWidth()===W&&await v.getDisplayHeight()===H,"segment resolution/codec");
-  check(Math.abs(await v.computeDuration()-SEGSEC)<.005,"segment duration");
-  const first=await v.getFirstTimestamp();check(Math.abs(first)<.002,"segment first PTS");
-  const hashes=[],seen=new Set();let packets=0;
-  for await(const p of new m.EncodedPacketSink(v).packets(undefined,undefined,{verifyKeyPackets:true})){
-   guard();const n=frameInPart(part,p.timestamp,first);check(!seen.has(n)&&Math.abs(p.duration-1/FPS)<.002,"segment PTS");
-   if(!packets)check(n===0&&p.type==="key","segment first keyframe");
-   seen.add(n);hashes[n]=await hashBytes(p.data);packets++;
-  }
-  check(packets===SEG&&seen.size===SEG,"segment packet count");
-  if(r.packet_hashes)check(r.packet_hashes.length===SEG&&hashes.every((x,i)=>x===r.packet_hashes[i]),"checkpoint packet hashes differ");
-  const frames=[],diffs=[null],sink=new m.CanvasSink(v,{width:THUMB_W,height:THUMB_H,fit:"contain"});
-  for await(const f of sink.canvases()){
-   guard();const n=frames.length;check(n<SEG&&Math.abs(f.timestamp-first-n/FPS)<.002,"segment decoded PTS");
-   const x=thumb(f.canvas);check(x.length===THUMB_W*THUMB_H,"segment invalid pixels");
-   if(n)diffs.push(mad(frames[n-1],x));frames.push(x);
-  }
-  check(frames.length===SEG,"segment decoded count");
-  check(r.imported!==true,"foreign scene import prohibited");
-  check(Array.isArray(r.raw)&&r.raw.length===SEG,"missing raw QA thumbnails");
-  // Strict original pixel and PTS gates above remain. Work-specific motion, shot cuts,
-  // intentional stillness and artistic QA must be implemented by an approved scene provider.
-  const assessment=await projectDecodedQA({part,raw:r.raw,decoded:frames,diffs});
-  check(assessment?.pass===true,"project decoded-motion QA not passed");
-  return {frames,hashes,meta:{id,frames:SEG,bytes:r.bytes,sha256:r.sha256,config_signature:sig,visual:assessment,capture_backend:r.capture_backend,fallback_reason:r.fallback_reason}};
- }finally{input.dispose();}
-}
-async function muxPart(m,r,id,expected,guard,consume){
- const part=shape.parts[id],SEG=part.count;
- check(validRecord(r,id)&&r.sha256===expected.meta.sha256&&await sha256(r.blob)===r.sha256,"mux source changed");
- const input=new m.Input({source:new m.BlobSource(r.blob),formats:m.ALL_FORMATS});
- try{
-  const v=await input.getPrimaryVideoTrack(),cfg=await v.getDecoderConfig(),sig=await configSignature(cfg),first=await v.getFirstTimestamp();
-  check(sig===expected.meta.config_signature,"mux config changed");let count=0;const seen=new Set();
-  for await(const p of new m.EncodedPacketSink(v).packets(undefined,undefined,{verifyKeyPackets:true})){
-   guard();const n=frameInPart(part,p.timestamp,first);check(!seen.has(n)&&await hashBytes(p.data)===expected.hashes[n],"mux packet changed");seen.add(n);
-   await consume(p,n,cfg,sig,count++);
-  }check(count===SEG,"mux segment count");
- }finally{input.dispose();}
-}
-async function renderPart(m,id,data,guard){
- generationGate();
- const part=shape.parts[id],SEG=part.count;
- let gpu=null,output=null,finalized=false;const enc=[],raw=[];const began=performance.now();
- const tmp={gpu:{}};
- try{
-  guard();data.stage="gpu_init";gpu=await sceneProvider(part);check(gpu.captureContext,"approved scene capture context missing");const capture=directCaptureAdapter(gpu.captureContext,part,onProgress);data.backend=gpu.backend;data.effects=gpu.effects;
-  data.stage="precompile";data.preflight=await gpu.preflight(part.start);guard();
-  // Match the validated V11j warmup before encoder initialization.
-  await gpu.frame(part.start);await delay();await gpu.frame(part.start);guard();
-  data.stage="segment_encode_init";
-  const target=new m.BufferTarget();output=new m.Output({format:new m.Mp4OutputFormat(),target});
-  const vs=new m.VideoSampleSource({codec:"avc",fullCodecString:"avc1.640028",bitrate:8000000,keyFrameInterval:1,latencyMode:"quality"});
-  output.addVideoTrack(vs,{frameRate:FPS});await deadline(output.start(),20000,"segment start");
-  data.stage="direct_render";
-  const metrics=await capture.diagnose(guard,tmp,async(pixels,small,j,hash)=>{
-   guard();check(j===raw.length&&pixels.length===FRAME_BYTES,"input order or size");
-   const t=performance.now(),sample=new m.VideoSample(pixels,{format:"RGBA",codedWidth:W,codedHeight:H,timestamp:j/FPS,duration:1/FPS});
-   try{await deadline(vs.add(sample,j===0?{keyFrame:true}:undefined),20000,"direct encode");raw.push(small);}finally{sample.close();}
-   enc.push(performance.now()-t);data.submitted=part.start+j+1;onProgress(data.submitted);
-  },id);
-  check(raw.length===SEG,"GPU frame count mismatch");
-  const rawAssessment=await projectRawQA({part,metrics});check(rawAssessment?.pass===true,"原画比較不合格: "+JSON.stringify(rawAssessment));
-  gpu.destroy();gpu=null;guard();data.stage="segment_finalize";await deadline(output.finalize(),30000,"segment finalize");finalized=true;
-  check(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_PART,"segment memory cap");
-  const mediaBlob=new Blob([target.buffer],{type:"video/mp4"});
-  const rec={id,recipe:RECIPE,identity:IDENTITY,start:part.start,count:SEG,blob:mediaBlob,bytes:mediaBlob.size,sha256:await sha256(mediaBlob),render_timing:metrics.render_timing,readback_timing:metrics.readback_timing,encode_timing:summary(enc),elapsed_s:round((performance.now()-began)/1000),capture_backend:metrics.backend,fallback_reason:metrics.fallback_reason,raw};
-  data.stage="checkpoint_verify";const q=await inspectPart(m,rec,id,guard);guard();data.stage="checkpoint_commit";await persist(rec,q);
-  return {q,record:{...q.meta,render_timing:rec.render_timing,readback_timing:rec.readback_timing,encode_timing:rec.encode_timing,elapsed_s:rec.elapsed_s,source:"new",persisted_readback:true}};
- }finally{if(output&&!finalized){try{await deadline(output.cancel(),3000,"cancel segment");}catch{}}if(gpu)gpu.destroy();}
-}
-async function assemble(m,data,guard,verified,fileHandle){
- generationGate();
- let output=null,finalized=false,writable=null;
- try{
-  let target;if(fileHandle){check(typeof m.StreamTarget==="function"&&fileHandle.createWritable,"stream target unavailable");writable=await fileHandle.createWritable();target=new m.StreamTarget(writable,{chunked:true,chunkSize:2**20});}else{check(shape.frames<=900,"long output requires OPFS");target=new m.BufferTarget();}output=new m.Output({format:new m.Mp4OutputFormat(fileHandle?{fastStart:false}:{}),target});
-  const vs=new m.EncodedVideoPacketSource("avc"),as=new m.AudioBufferSource({codec:"aac",bitrate:192000});
-  output.addVideoTrack(vs,{frameRate:FPS});output.addAudioTrack(as);await deadline(output.start(),20000,"assembly start");
-  let signature=null,sequence=0,audioSec=0;
-  for(let id=0;id<shape.parts.length;id++){
-   guard();const rec=await getPart(id);
-   await muxPart(m,rec,id,verified[id],guard,async(pkt,n,cfg,sig,count)=>{
-    if(signature===null)signature=sig;
-    check(sig===signature,"AVC configuration differs across segments; safe stop, no remux");
-    await deadline(vs.add(pkt.clone({timestamp:(shape.parts[id].start+n)/FPS,duration:1/FPS,sequenceNumber:sequence++}),count===0?{decoderConfig:cfg}:undefined),20000,"packet mux");
-    // Interleave audio in approximately one-second steps to bound mux buffering.
-    while(audioSec<shape.audioBlocks&&audioSec<=Math.floor((shape.parts[id].start+count)/FPS)){guard();await deadline(as.add(audioBuffer(audioSec++)),20000,"audio mux");}
-   });
-   data.muxed_video_packets=sequence;data.muxed_audio_seconds=audioSec;onProgress(sequence);await delay();
-  }
-  while(audioSec<shape.audioBlocks){guard();await deadline(as.add(audioBuffer(audioSec++)),20000,"audio mux");}
-  check(sequence===shape.frames&&audioSec===shape.audioBlocks,"assembly count mismatch");guard();
-  await deadline(output.finalize(),45000,"assembly finalize");finalized=true;
-  let completedFile;if(fileHandle)completedFile=await fileHandle.getFile();else{check(target.buffer&&target.buffer.byteLength<=60*1024*1024,"bounded MP4 memory cap");completedFile=new File([target.buffer],"suilemo_local.mp4",{type:"video/mp4"});}check(completedFile.size>1024,"empty MP4");
-  data.muxed_video_packets=sequence;data.muxed_audio_seconds=audioSec;
-  return completedFile;
- }finally{if(output&&!finalized){try{await deadline(output.cancel(),3000,"cancel assembly");}catch{}}else if(writable&&!finalized){try{await writable.abort();}catch{}}}
-}
-
- async function execute(m,fileHandle,guard=()=>{}){
-  // Fail closed BEFORE accessing any GPU, filesystem, encoder, or scene-provider API.
-  generationGate();
-  check(sceneProvider&&projectRawQA&&projectDecodedQA&&getPart&&putPart&&finalQA,"approved scene/QA/storage provider missing");
-  check(verifiedInput?.source_wav_verified===true&&verifiedInput.wav_sha256===plan.source.wav_sha256,"exact input verification receipt missing");
-  const verified=[],data={};
-  for(const p of shape.parts){guard();const prior=await getPart(p.id);const q=prior?await inspectPart(m,prior,p.id,guard):(await renderPart(m,p.id,data,guard)).q;verified.push({meta:q.meta,hashes:q.hashes});}
-  const output=await assemble(m,data,guard,verified,fileHandle);
-  const qa=await finalQA({file:output,verified,plan,loadVerifiedPart:async id=>inspectPart(m,await getPart(id),id,guard)});check(qa?.pass===true,"full media QA not passed");
-  return {output,qa};
- }
- return {shape,execute};
-}
-
-function audioEdit(bytes){
- const d=new DataView(bytes),four=p=>String.fromCharCode(...new Uint8Array(bytes,p,4)),u=p=>d.getUint32(p),i=p=>d.getInt32(p);
- const u64=p=>{const v=Number(d.getBigUint64(p));check(Number.isSafeInteger(v),"box integer overflow");return v;};
- const i64=p=>{const v=Number(d.getBigInt64(p));check(Number.isSafeInteger(v),"edit integer overflow");return v;};
- function boxes(start,end){const out=[];for(let p=start;p<end;){check(end-p>=8,"truncated MP4 box");let n=u(p),h=8;if(n===1){check(end-p>=16,"truncated extended box");n=u64(p+8);h=16;}else if(n===0)n=end-p;check(n>=h&&p+n<=end,"invalid MP4 box bounds");out.push({type:four(p+4),start:p+h,end:p+n});p+=n;}return out;}
- function children(b){return boxes(b.start,b.end);}
- function one(list,type){const x=list.filter(b=>b.type===type);check(x.length===1,"missing/ambiguous "+type);return x[0];}
- function scale(b){const v=d.getUint8(b.start);check(v===0||v===1,"unsupported header version");const p=b.start+(v===1?20:12);check(p+4<=b.end,"truncated timescale");const n=u(p);check(n>0,"invalid timescale");return n;}
- const moov=one(boxes(0,bytes.byteLength),"moov"),mc=children(moov),movie=scale(one(mc,"mvhd"));const tracks=mc.filter(b=>b.type==="trak").map(t=>{const c=children(t),md=children(one(c,"mdia")),h=one(md,"hdlr");check(h.start+12<=h.end,"truncated handler");return {c,md,type:four(h.start+8)};});
- const aud=tracks.filter(t=>t.type==="soun");check(aud.length===1,"audio track identity");
- const media=scale(one(aud[0].md,"mdhd")),ed=aud[0].c.filter(b=>b.type==="edts");
- if(!ed.length)return {present:false,movie_timescale:movie,media_timescale:media,entries:[]};
- check(ed.length===1,"multiple edit boxes");const e=one(children(ed[0]),"elst"),v=d.getUint8(e.start);check(v===0||v===1,"unsupported edit version");check(e.start+8<=e.end,"truncated elst");
- const n=u(e.start+4),stride=v===1?20:12;check(n<=8&&e.start+8+n*stride===e.end,"edit entry size");const entries=[];
- for(let j=0;j<n;j++){const p=e.start+8+j*stride,seg=v===1?u64(p):u(p),mt=v===1?i64(p+8):i(p+4),rate=i(p+(v===1?16:8))/65536;entries.push({duration_s:seg/movie,media_time_s:mt===-1?null:mt/media,media_rate:rate});}
- return {present:true,movie_timescale:movie,media_timescale:media,entries};
-}
-function presentationCheck(edit,pFirst,pEnd,dFirst,dEnd,D){
- const near=(x,y,t)=>Number.isFinite(x)&&Math.abs(x-y)<=t;
- const raw=Number.isFinite(pFirst)&&Number.isFinite(dFirst)&&pFirst<=.05&&dFirst<=.05&&near(pEnd,D,.1)&&near(dEnd,D,.1);
- if(!raw)return false;
- if(pFirst<-.0001||dFirst<-.0001){
-  if(!edit.present||edit.entries.length!==1)return false;
-  const e=edit.entries[0];
-  return e.media_rate===1&&e.media_time_s>0&&near(-pFirst,e.media_time_s,.002)&&near(-dFirst,e.media_time_s,.002)&&near(e.duration_s,D,.1)&&dEnd>=D-1/SR;
- }
- return !edit.present&&near(pFirst,0,.05)&&near(dFirst,0,.05);
-}
-"use strict";
-// UI and local input/scene adapter over existing V13 core. The only media-producing
-// call is inside the explicit trusted "動画生成開始" button event below.
-const $=id=>document.getElementById(id);
-const UI_IDS=["bg","fg","wav","startSec","length","move"];
-const M_URL="https://cdn.jsdelivr.net/npm/mediabunny@1.66.2/+esm";
-let ready=null,active=false,stopFlag=false,previewUrl=null,lastFile=null;
-function report(x){$("report").textContent=JSON.stringify(x,null,2);}
-function status(s){$("status").textContent=s}
-function toggleInputs(on){UI_IDS.forEach(id=>$(id).disabled=!on);$("check").disabled=!on;$("stop").disabled=on;}
-function invalidate(){ready=null;$("go").disabled=true;status("入力を再確認してください。");}
-function wavFrameCount(bytes){
- const d=new DataView(bytes),four=p=>String.fromCharCode(...new Uint8Array(bytes,p,4));check(bytes.byteLength>=44&&four(0)==="RIFF"&&four(8)==="WAVE","RIFF WAVではありません");
- let result=null;for(let p=12;p+8<=bytes.byteLength;){const n=d.getUint32(p+4,true),q=p+8,end=q+n;check(end<=bytes.byteLength,"WAV chunk範囲");if(four(p)==="data"){check(result===null&&n%4===0,"WAV data範囲");result=n/4;}p=end+(n&1);}
- check(Number.isSafeInteger(result)&&result>0,"WAVデータなし");return result;
-}
-function planRange(originalFrames,startSec,mode){
- check(Number.isFinite(startSec)&&startSec>=0,"開始秒");const start=Math.round(startSec*SR);
- check(start<originalFrames,"開始時刻が音源の末尾以降");
- const count=mode==="full"?originalFrames-start:Math.min(originalFrames-start,Math.round(Number(mode)*SR));
- check(Number.isSafeInteger(count)&&count>0&&count<=300*SR,"長さは最大5分");
- const total=Math.ceil(count/SR*FPS-1e-9),parts=[];
- for(let f=0,i=0;f<total;f+=180,i++)parts.push({id:i,start_frame:f,end_frame_exclusive:Math.min(f+180,total)});
- return {start,count,total,parts};
-}
-function fitPlane(iw,ih){
- check(iw>0&&ih>0&&iw<=4096&&ih<=4096,"画像は最大4096×4096");
- const scale=Math.min(W/iw,H/ih);return {w:iw*scale,h:ih*scale};
-}
-async function sourceImage(file,role){
- check(file&&file.size<=20*1024*1024&&/^image\/(png|jpeg)$/.test(file.type),"PNG/JPEG画像（最大20MiB）を選択");
- const bytes=await file.arrayBuffer(),sha=await hashBytes(bytes),bitmap=await createImageBitmap(file);
- try{return {file,sha,role,width:bitmap.width,height:bitmap.height,fit:fitPlane(bitmap.width,bitmap.height)}}
- finally{bitmap.close();}
-}
-async function initGPU(T,canvas){
- const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
- try{
-  renderer.setPixelRatio(1); renderer.setSize(1,1,false);renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;
-  await deadline(renderer.init(),20000,"WebGPU init");
-  check(renderer.backend?.isWebGPUBackend===true&&renderer.backend.device,"WebGPU以外の代替は禁止");
-  return renderer;
- }catch(e){renderer.dispose();throw e;}
-}
-async function testCapabilities(T,m,estimated,frames){
- check(window.isSecureContext&&navigator.gpu&&T.REVISION==="180","WebGPU/HTTPS/Three.jsの要件を満たしません");
- for(let k of ["Output","Mp4OutputFormat","BufferTarget","VideoSampleSource","VideoSample","AudioBufferSource","AudioSampleSink","Input","BlobSource","EncodedVideoPacketSource","EncodedPacketSink","CanvasSink"])check(typeof m[k]==="function","動画処理機能不足 "+k);
- check(typeof globalThis.VideoEncoder?.isConfigSupported==="function"&&typeof globalThis.AudioEncoder?.isConfigSupported==="function","WebCodecs H.264/AAC 未対応");
- const v=await VideoEncoder.isConfigSupported({codec:"avc1.640028",width:W,height:H,bitrate:8000000,framerate:FPS}),a=await AudioEncoder.isConfigSupported({codec:"mp4a.40.2",sampleRate:SR,numberOfChannels:2,bitrate:192000});
- check(v.supported&&a.supported,"H.264/AACの設定に未対応");
- let root=null,streamError=null;
- try{
-  check(typeof navigator.storage?.getDirectory==="function"&&typeof m.StreamTarget==="function","stream保存未対応");root=await navigator.storage.getDirectory();
-  const name="suilemo_probe_"+crypto.randomUUID();let fh=null;
-  try{fh=await root.getFileHandle(name,{create:true});check(typeof fh.createWritable==="function","端末内ストリーム書込未対応");let w=await fh.createWritable();await w.write(new Uint8Array([83]));await w.close();let f=await fh.getFile();check(f.size===1&&(new Uint8Array(await f.arrayBuffer()))[0]===83,"端末内保存確認失敗");}
-  finally{if(fh)await root.removeEntry(name);}
- }catch(e){root=null;streamError=String(e.message??e);check(frames<=900,"全尺の保存にはOPFS書込が必要: "+streamError);}
- const e=await navigator.storage.estimate();check(Number.isFinite(e.quota)&&Number.isFinite(e.usage)&&e.quota-e.usage>=estimated,"端末の保存領域不足");
- const canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;let r;
- try{r=await initGPU(T,canvas);return {root,gpu:true,h264:true,aac:true,opfs_write:!!root,short_buffer_fallback:!root,stream_error:streamError,storage_estimated_bytes:e.quota-e.usage,rendered:false};}
- finally{if(r){const d=r.backend.device;r.dispose();d?.destroy();}}
-}
-async function makePreparation(){
- const bg=await sourceImage($("bg").files[0],"background"), fg=$("fg").files[0]?await sourceImage($("fg").files[0],"foreground"):null, wav=$("wav").files[0];
- check(wav&&wav.size<=128*1024*1024,"WAVを選択（最大128MiB）");
- const movement=$("move").value;check(["still","push","foreground"].includes(movement),"動き設定不正");check(movement!=="foreground"||fg,"前景PNGが必要です");
- const sourceBytes=await wav.arrayBuffer(),sourceHash=await hashBytes(sourceBytes),originalFrames=wavFrameCount(sourceBytes),sourceMeta=parseWav(sourceBytes,originalFrames);
- const rng=planRange(originalFrames,Number($("startSec").value),$("length").value);
- const plan={schema:"suilemo-common-engine-mobile-input-v1",engine:"Sweet Lemonade MV Common Engine v1.0",source:{sample_rate:SR,channels:2,bits:16,pcm_frames:rng.count,original_pcm_frames:originalFrames,start_sample:rng.start,wav_sha256:sourceHash,wav_bytes:wav.size},timeline:{fps:FPS,width:W,height:H,total_frames:rng.total,checkpoint_parts:rng.parts}};
- const shape=verifyPlan(plan);
- const identity=await hashBytes(new TextEncoder().encode(JSON.stringify(["generic-v13-v1.1",bg.sha,fg?.sha??null,sourceHash,rng.start,rng.count,movement])).buffer);
- const T=await deadline(import("three/webgpu"),30000,"Three.js import"),m=await deadline(import(M_URL),30000,"Media import");
- status("GPU・コーデック・保存領域を確認中…");
- const cap=await testCapabilities(T,m,shape.estimated_storage_bytes,shape.frames);
- return {bg,fg,wav,sourceBytes,sourceMeta,verifiedInput:{source_wav_verified:true,wav_sha256:sourceHash},plan,identity,shape,T,m,cap,movement};
-}
-async function createScene(set){
- const {T}=set,canvas=document.createElement("canvas");canvas.width=1;canvas.height=1;
- let renderer=null,device=null,scene=null,camera=null,bitmapRefs=[],textures=[],meshes=[],disposed=false,lost=false,gpuError="",uncaptured=null;
- const cleanup=()=>{if(disposed)return;disposed=true;for(const mesh of meshes){mesh.geometry.dispose();mesh.material.dispose();}for(const tex of textures)tex.dispose();for(const bm of bitmapRefs)bm.close();scene?.clear();if(device&&uncaptured)device.removeEventListener("uncapturederror",uncaptured);try{renderer?.dispose()}finally{device?.destroy();canvas.width=1;canvas.height=1;}};
- try{
-  renderer=await initGPU(T,canvas);device=renderer.backend.device;device.lost.then(()=>{lost=true});uncaptured=e=>{gpuError=e.error?.message||"WebGPU error"};device.addEventListener("uncapturederror",uncaptured);
-  scene=new T.Scene();scene.background=new T.Color(0x101010);camera=new T.OrthographicCamera(-W/2,W/2,H/2,-H/2,.1,1000);camera.position.set(0,0,10);
-  async function add(src,z,transparent){
-   const bmp=await createImageBitmap(src.file,{imageOrientation:"flipY"});bitmapRefs.push(bmp);
-   check(bmp.width===src.width&&bmp.height===src.height,"画像寸法が変わりました");
-   const tex=new T.Texture(bmp);tex.colorSpace=T.SRGBColorSpace;tex.generateMipmaps=false;tex.minFilter=T.LinearFilter;tex.magFilter=T.LinearFilter;tex.needsUpdate=true;textures.push(tex);
-   const geo=new T.PlaneGeometry(src.fit.w,src.fit.h),mat=new T.MeshBasicMaterial({map:tex,transparent,depthWrite:!transparent,toneMapped:false});
-   const mesh=new T.Mesh(geo,mat);mesh.position.set(0,0,z);meshes.push(mesh);scene.add(mesh);return mesh;
-  }
-  const back=await add(set.bg,0,false),front=set.fg?await add(set.fg,1,true):null;
-  const pose=f=>{check(f>=0&&f<set.shape.frames,"frame範囲");let u=f/Math.max(1,set.shape.frames-1);u=u*u*(3-2*u);if(set.movement==="push"){const v=1+.07*u;back.scale.set(v,v,1)}else if(set.movement==="foreground"){front.position.x=(-.045+.09*u)*W;}};
-  const refCanvas=document.createElement("canvas");refCanvas.width=W;refCanvas.height=H;
-  const refCtx=refCanvas.getContext("2d",{alpha:false,willReadFrequently:true,colorSpace:"srgb"});check(refCtx,"Canvas reference unavailable");
-  const refBg=await createImageBitmap(set.bg.file);bitmapRefs.push(refBg);
-  const refFg=set.fg?await createImageBitmap(set.fg.file):null;if(refFg)bitmapRefs.push(refFg);
-  let refCache=null;
-  function reference(f){
-   if(set.movement==="still"&&refCache)return refCache;
-   pose(f);refCtx.fillStyle="#101010";refCtx.fillRect(0,0,W,H);
-   const bw=set.bg.fit.w*back.scale.x,bh=set.bg.fit.h*back.scale.y;
-   refCtx.drawImage(refBg,(W-bw)/2,(H-bh)/2,bw,bh);
-   if(refFg)refCtx.drawImage(refFg,(W-set.fg.fit.w)/2+front.position.x,(H-set.fg.fit.h)/2,set.fg.fit.w,set.fg.fit.h);
-   const data=refCtx.getImageData(0,0,W,H).data,pixels=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),r={pixels,small:reduceRGBA(pixels)};
-   if(set.movement==="still")refCache=r;return r;
-  }
-  const post={render:()=>renderer.render(scene,camera)};
-  const captureContext={T,renderer,device,post,pose,camera,reference,focusDepth:null,get lost(){return lost},get gpuError(){return gpuError}};
-  return {backend:"three-r180-webgpu-local-image-plane",captureContext,effects:{mode:set.movement,foreground:!!front},async preflight(f){pose(f);await renderer.compileAsync(scene,camera);return {compiled:true}},async frame(f){pose(f);post.render();await deadline(renderer.waitForGPU(),20000,"warmup GPU");check(!lost&&!gpuError,gpuError||"GPU lost")},destroy:cleanup};
- }catch(e){cleanup();throw e;}
-}
-function dbCheckpoint(identity){
- const name="suilemo-local-mp4-v1-"+identity;
- function open(){return deadline(new Promise((res,rej)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>r.result.createObjectStore("segments",{keyPath:"id"});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(Error("保存領域がブロック"))}),15000,"checkpoint open");}
- async function op(mode,fn){let db=await open();try{return await deadline(new Promise((res,rej)=>{let tx=db.transaction("segments",mode),req=fn(tx.objectStore("segments"));tx.oncomplete=()=>res(req.result);tx.onerror=()=>rej(tx.error||req.error);tx.onabort=()=>rej(tx.error||Error("保存中断"))}),20000,"checkpoint")}finally{db.close()}}
- return {getPart:id=>op("readonly",o=>o.get(id)),putPart:r=>op("readwrite",o=>o.add(r))};
-}
-function projectRawQA({part,metrics}){
- const invalid=metrics.frames.find((x,i)=>x.global_frame!==part.start+i||!Number.isFinite(x.source_mad)||x.source_mad>8);return {pass:metrics.frames.length===part.count&&!invalid,frames:metrics.frames.length,expected:part.count,invalid:invalid??null,backend:metrics.backend,fallback_reason:metrics.fallback_reason,intentional_static_allowed:true};
-}
-function projectDecodedQA({part,raw,decoded}){
- const diffs=raw.map((x,i)=>mad(x,decoded[i]));return {pass:raw.length===part.count&&decoded.length===part.count&&diffs.every(v=>v<=8),max_mad:Math.max(...diffs),intentional_static_allowed:true};
-}
-async function readMoov(file){
- let pos=0;
- while(pos<file.size){let h=await file.slice(pos,pos+16).arrayBuffer(),v=new DataView(h);check(h.byteLength>=8,"truncated MP4 header");let n=v.getUint32(0),name=String.fromCharCode(...new Uint8Array(h,4,4));if(n===1){check(h.byteLength>=16,"truncated extended header");n=Number(v.getBigUint64(8))}else if(n===0)n=file.size-pos;check(Number.isSafeInteger(n)&&n>=8&&pos+n<=file.size,"invalid MP4 box");if(name==="moov"){check(n<=16*1024*1024,"MP4 metadata too large");return file.slice(pos,pos+n).arrayBuffer()}pos+=n;}
- throw Error("MP4 moov missing");
-}
-function makeAudioMeter(set){
- const n=set.plan.source.pcm_frames,start=set.plan.source.start_sample,d=new DataView(set.sourceBytes),meta=set.sourceMeta;
- const windows=Array.from({length:Math.ceil(n/SR)},()=>Array.from({length:2},()=>({n:0,x:0,y:0,xx:0,yy:0,xy:0})));
- let next=0,coverage=0,clips=0;
- function add(buf,ts){
-  check(buf.sampleRate===SR&&buf.numberOfChannels===2,"PCM形式不一致");let base=Math.round(ts*SR);check(Math.abs(base-ts*SR)<.1,"PCM時刻ずれ");const vals=[buf.getChannelData(0),buf.getChannelData(1)];
-  for(let k=0;k<buf.length;k++){let i=base+k;if(i<0||i>=n)continue;check(i===next,"PCM欠落または重複 "+i);next++;coverage++;
-   const sec=Math.floor(i/SR);for(let ch=0;ch<2;ch++){let x=d.getInt16(meta.offset+(start+i)*4+ch*2,true)/32768,y=vals[ch][k],q=windows[sec][ch];check(Number.isFinite(y),"PCM非数");if(Math.abs(y)>=1)clips++;q.n++;q.x+=x;q.y+=y;q.xx+=x*x;q.yy+=y*y;q.xy+=x*y;}
-  }
- }
- function finish(){
-  let worst=1,valid=0,passed=0;
-  for(let group of windows)for(let q of group){if(q.n===0)continue;const rms=Math.sqrt(q.xx/q.n),out=Math.sqrt(q.yy/q.n);if(rms>=10**(-45/20)){const vx=q.xx-q.x*q.x/q.n,vy=q.yy-q.y*q.y/q.n;const c=(q.xy-q.x*q.y/q.n)/Math.sqrt(vx*vy);valid++;if(Number.isFinite(c)&&c>=.98&&Math.abs(20*Math.log10((out+1e-9)/(rms+1e-9)))<=2){passed++;worst=Math.min(worst,c)}}else check(out<10**(-39/20),"無音区間に異常信号");}
-  check(coverage===n&&next===n&&passed===valid&&clips===0,"原音相関、クリップ、全サンプル検査不合格");
-  return {coverage,valid_windows:valid,passed_windows:passed,min_correlation:valid?worst:null,clipping_samples:clips};
- }
- return {add,finish};
-}
-function finalQAFor(set,storage,guard){
- return async({file,verified,plan})=>{
-  const m=set.m,shape=set.shape,input=new m.Input({source:new m.BlobSource(file),formats:m.ALL_FORMATS});
-  try{
-   const v=await input.getPrimaryVideoTrack(),a=await input.getPrimaryAudioTrack();check(v&&a,"映像/音声トラックなし");
-   const [width,height,vc,ac,vd,ad,first]=await Promise.all([v.getDisplayWidth(),v.getDisplayHeight(),v.getCodec(),a.getCodec(),v.computeDuration(),a.computeDuration(),v.getFirstTimestamp()]);
-   const D=plan.source.pcm_frames/SR;check(width===W&&height===H&&vc==="avc"&&ac==="aac"&&Math.abs(first)<.002&&Math.abs(vd-shape.frames/FPS)<.05&&Math.abs(ad-D)<.10,"最終メタデータ不一致");
-   check(await configSignature(await v.getDecoderConfig())===verified[0].meta.config_signature,"最終AVC設定不一致");
-   let packets=0;const seen=new Set();
-   for await(const pkt of new m.EncodedPacketSink(v).packets(undefined,undefined,{verifyKeyPackets:true})){
-    guard();let n=Math.round((pkt.timestamp-first)*FPS),id=Math.floor(n/180),local=n%180;
-    check(n>=0&&n<shape.frames&&!seen.has(n)&&Math.abs(pkt.timestamp-first-n/FPS)<.002&&Math.abs(pkt.duration-1/FPS)<.002,"最終PTS不正");
-    check(await hashBytes(pkt.data)===verified[id].hashes[local],"パケットSHA不一致");
-    if(local===0)check(pkt.type==="key","区間先頭keyframeなし");seen.add(n);packets++;
-   }
-   check(packets===shape.frames&&seen.size===shape.frames,"最終フレーム数不一致");
-   let n=0,partId=-1,raw=null,maxMad=0;
-   for await(const f of new m.CanvasSink(v,{width:THUMB_W,height:THUMB_H,fit:"contain"}).canvases()){
-    guard();let id=Math.floor(n/180),local=n%180;check(n<shape.frames&&Math.abs(f.timestamp-first-n/FPS)<.002,"最終映像PTS不一致");
-    if(id!==partId){partId=id;const rec=await storage.getPart(id);check(rec?.sha256===verified[id].meta.sha256&&Array.isArray(rec.raw),"検査用入力が欠落");raw=rec.raw}
-    const diff=mad(thumb(f.canvas),raw[local]);check(diff<=8,"最終フレームと入力の差");maxMad=Math.max(maxMad,diff);n++;
-   }
-   check(n===shape.frames,"全映像復号数不一致");
-   let apFirst=null,apEnd=null,pGap=0,apCount=0;
-   for await(const p of new m.EncodedPacketSink(a).packets()){guard();if(apFirst===null)apFirst=p.timestamp;if(apEnd!==null)pGap=Math.max(pGap,Math.abs(p.timestamp-apEnd));apEnd=p.timestamp+p.duration;apCount++;}
-   const meter=makeAudioMeter(set);let aFirst=null,aEnd=null,gap=0;
-   for await(const z of new m.AudioSampleSink(a).samples()){try{guard();if(aFirst===null)aFirst=z.timestamp;if(aEnd!==null)gap=Math.max(gap,Math.abs(z.timestamp-aEnd));aEnd=z.timestamp+z.duration;meter.add(z.toAudioBuffer(),z.timestamp);}finally{z.close()}}
-   check(apCount>0&&gap<=.002&&pGap<=.002&&presentationCheck(audioEdit(await readMoov(file)),apFirst,apEnd,aFirst,aEnd,D),"音声時刻または編集リスト不一致");
-   const sound=meter.finish();
-   return {pass:true,frames:n,packets,width,height,video_codec:vc,audio_codec:ac,video_seconds:vd,audio_seconds:ad,bytes:file.size,max_thumbnail_mad:maxMad,audio:sound,capture_backends:[...new Set(verified.map(v=>v.meta.capture_backend))],fallback_diagnostics:verified.filter(v=>v.meta.fallback_reason).map(v=>v.meta.fallback_reason),visual_acceptance:"USER_REVIEW_REQUIRED"};
-  }finally{input.dispose();}
- }
-}
-async function runMedia(set,explicitStart){
- const began=performance.now();
- function guard(){check(!stopFlag,"ユーザー停止");check(!document.hidden,"Safariを前面にして再開してください");check(performance.now()-began<300000,"5分経過。保存済み区間から再開できます");}
- const storage=dbCheckpoint(set.identity),handle=set.cap.root?await set.cap.root.getFileHandle("suilemo_"+set.identity.slice(0,12)+"_"+crypto.randomUUID()+".mp4",{create:true}):null;
- const runner=createV13Ports(set.plan,{identity:set.identity,recipe:"generic-v13-v1.1",verifiedInput:set.verifiedInput,sourceBytes:set.sourceBytes,sourceMeta:set.sourceMeta,sceneProvider:()=>createScene(set),projectRawQA,projectDecodedQA,...storage,onProgress:n=>{$("progress").value=n;status("処理中 "+n+" / "+set.shape.frames+" F（途中保存）")},finalQA:finalQAFor(set,storage,guard),userStartGate:()=>explicitStart===true&&active&&!stopFlag});
- return runner.execute(set.m,handle,guard);
-}
-UI_IDS.forEach(id=>$(id).addEventListener("change",invalidate));
-$("check").addEventListener("click",async()=>{
- if(active)return;active=true;toggleInputs(false);invalidate();$("stop").disabled=true;
- try{ready=await makePreparation();$("progress").max=ready.shape.frames;$("progress").value=0;report({status:"PREFLIGHT_READY_NO_VIDEO",duration_s:ready.plan.source.pcm_frames/SR,frames:ready.shape.frames,parts:ready.shape.parts.length,gpu:ready.cap.gpu,h264:ready.cap.h264,aac:ready.cap.aac,local_storage_write:ready.cap.opfs_write,short_buffer_fallback:ready.cap.short_buffer_fallback,storage_estimated_bytes:ready.cap.storage_estimated_bytes,video_generated:false});status("入力・GPU・保存がOK。生成はまだ開始していません。");}
- catch(e){ready=null;report({status:"BLOCK",error:String(e.message??e),video_generated:false});status("準備エラー。動画は未生成。");}
- finally{active=false;toggleInputs(true);$("go").disabled=!ready;}
-});
-$("go").addEventListener("click",async e=>{
- if(active||!ready||!e.isTrusted)return;
- active=true;stopFlag=false;toggleInputs(false);$("go").disabled=true;$("stop").disabled=false;$("save").hidden=true;$("share").hidden=true;$("video").hidden=true;lastFile=null;if(previewUrl)URL.revokeObjectURL(previewUrl);
- try{
-  const x=await runMedia(ready,true);lastFile=x.output;previewUrl=URL.createObjectURL(lastFile);
-  $("video").src=previewUrl;$("video").hidden=false;$("save").href=previewUrl;$("save").hidden=false;
-  try{if(navigator.canShare?.({files:[lastFile]}))$("share").hidden=false;}catch{}
-  status("保存できました。再生して確認してください。");report({status:"MP4_TECHNICAL_PASS_PLAYBACK_PENDING",...x.qa});
- }catch(err){status("中断：同じ入力から再開できます");report({status:"STOP_OR_BLOCK",error:String(err.message??err),completed_mp4:false});}
- finally{active=false;toggleInputs(true);$("go").disabled=!ready;}
-});
-$("stop").addEventListener("click",()=>{stopFlag=true;status("停止要求。確定済み区間は保護します。")});
-$("share").addEventListener("click",async()=>{try{if(lastFile&&navigator.canShare?.({files:[lastFile]}))await navigator.share({files:[lastFile]})}catch(e){status("共有を中断。MP4保存ボタンも利用できます。")}});
 </script></body></html>
