@@ -3,7 +3,7 @@
 <title>スイレモ iPhone制作｜ローカルMP4</title>
 <style>body{font:16px system-ui;color:#19253a;margin:16px;background:#f5f7fc;line-height:1.55}main{max-width:580px;margin:auto}section{background:white;border:1px solid #dce3ee;border-radius:15px;padding:16px;margin:14px 0}h1{font-size:1.4rem;margin-bottom:5px}input,select,button,a.save{width:100%;box-sizing:border-box;font:inherit;min-height:40px}input[type=number],select{border:1px solid #b8c2d1;border-radius:8px;padding:8px}button,a.save{display:block;background:#225eac;color:white;border:0;border-radius:10px;padding:12px;text-align:center;text-decoration:none;font-weight:700;margin-top:12px}button:disabled{opacity:.45}button.stop{background:#a33442}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}video,progress{width:100%}small{display:block;color:#47556b}.notice{border-left:4px solid #225eac;padding-left:10px}[hidden]{display:none!important}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
-</head><body><main><h1>🍋 iPhone制作｜ローカルMP4</h1><p>iPhoneのGPUで手持ちの画像と音源を動画化する実験版。AI画像生成・サーバー計算・ファイル送信なし。</p>
+</head><body><main><h1>🍋 iPhone制作｜ローカルMP4</h1><p>iPhone内で手持ちの画像と音源を動画化する実験版 V01.1。WebGPU描画を原画像と照合し、不一致なら端末内Canvas描画へ切り替えます。AI画像生成・サーバー計算・ファイル送信なし。</p>
 <section><label>背景（PNG / JPEG）<input type="file" id="bg" accept="image/png,image/jpeg"></label><p><label>前景（任意・透過PNG）<input type="file" id="fg" accept="image/png"></label></p><p><label>音源（48kHz・16bit・ステレオPCM WAV）<input type="file" id="wav" accept=".wav,audio/wav"></label></p>
 <label>音源の開始秒<input id="startSec" type="number" value="0" min="0" step=".01"></label>
 <p><label>長さ<select id="length"><option value="6">6秒（最初の実機確認向け）</option><option value="15">15秒</option><option value="30">30秒</option><option value="full">音源の残り全尺（最大5分）</option></select></label></p>
@@ -78,11 +78,11 @@ async function prepareVerifiedWAV(plan,bytes){
  const meta=parseWav(bytes,x.original_pcm_frames??shape.pcmFrames);check(Number.isSafeInteger(x.start_sample??0)&&(x.start_sample??0)>=0&&(x.start_sample??0)+shape.pcmFrames<=meta.frames,"selected WAV interval");
  return {sourceBytes:bytes,sourceMeta:meta,verifiedInput:{source_wav_verified:true,wav_sha256:digest}};
 }
-function directCaptureAdapter(ctx,part,onProgress=()=>{}){const {T,renderer,device,post,pose,camera,focusDepth}=ctx;return {async diagnose(guard,data,consume,id){
+function directCaptureAdapter(ctx,part,onProgress=()=>{}){const {T,renderer,device,post,pose,camera,focusDepth,reference}=ctx;return {async diagnose(guard,data,consume,id){
     const prior=renderer.getRenderTarget(),bytes=W*H*4;
     check(W*4%256===0&&bytes===8294400,"unexpected diagnostic dimensions");
     let rt=null,staging=null;
-    const frames=[],details=[],renderTimes=[],readTimes=[];data.gpu.frames=details;
+    const frames=[],details=[],renderTimes=[],readTimes=[];let canvasFallback=false,fallbackReason=null;data.gpu.frames=details;
     try{
       rt=new T.RenderTarget(W,H,{format:T.RGBAFormat,type:T.UnsignedByteType,colorSpace:T.NoColorSpace,depthBuffer:false,stencilBuffer:false,samples:0,generateMipmaps:false});
       staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
@@ -90,26 +90,35 @@ function directCaptureAdapter(ctx,part,onProgress=()=>{}){const {T,renderer,devi
       for(let j=0;j<part.count;j++){
         guard();check(!ctx.lost&&!ctx.gpuError,ctx.gpuError||"device lost");
         const index=part.start+j;let t=performance.now();pose(index);
-        post.render();await deadline(renderer.waitForGPU(),20000,"diagnostic GPU completion");renderTimes.push(performance.now()-t);guard();t=performance.now();
-        const tex=renderer.backend.get(rt.texture).texture;
-        check(tex&&tex.format==="rgba8unorm"&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"unexpected GPU target format/usage");
-        const cmd=device.createCommandEncoder();
-        cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});
-        device.queue.submit([cmd.finish()]);
+        const ref=reference(index),refSmall=ref.small;
+        let mapped=false,pixels,small,sourceMAD=0,backend="webgpu";
         try{
-          await deadline(staging.mapAsync(GPUMapMode.READ),20000,"diagnostic map");readTimes.push(performance.now()-t);guard();
-          const pixels=new Uint8Array(staging.getMappedRange());
-          const small=reduceRGBA(pixels),stats=visualStats(small);
-          const hash=await deadline(hashBytes(pixels),10000,"GPU pixel SHA");guard();
-          details.push({local_frame:j,global_frame:index,timestamp_s:index/FPS,camera:camera.position.toArray(),focus_depth:focusDepth?.value??null,sha256:hash,mean:round(stats.mean),sd:round(stats.sd),adjacent_mad:j?round(mad(frames[j-1],small)):null});
+          if(!canvasFallback){
+            post.render();await deadline(renderer.waitForGPU(),20000,"diagnostic GPU completion");renderTimes.push(performance.now()-t);guard();t=performance.now();
+            const tex=renderer.backend.get(rt.texture).texture;
+            check(tex&&tex.format==="rgba8unorm"&&tex.sampleCount===1&&(tex.usage&GPUTextureUsage.COPY_SRC)&&tex.width===W&&tex.height===H,"unexpected GPU target format/usage");
+            const cmd=device.createCommandEncoder();
+            cmd.copyTextureToBuffer({texture:tex},{buffer:staging,bytesPerRow:W*4,rowsPerImage:H},{width:W,height:H,depthOrArrayLayers:1});
+            device.queue.submit([cmd.finish()]);
+            await deadline(staging.mapAsync(GPUMapMode.READ),20000,"diagnostic map");mapped=true;readTimes.push(performance.now()-t);guard();
+            pixels=new Uint8Array(staging.getMappedRange());small=reduceRGBA(pixels);sourceMAD=mad(small,refSmall);
+            const sa=visualStats(small),sb=visualStats(refSmall);
+            if(sourceMAD>8||Math.abs(sa.mean-sb.mean)>6||(sb.sd>2&&sa.sd<sb.sd*.5)){
+              canvasFallback=true;fallbackReason={frame:index,source_mad:round(sourceMAD),gpu_mean:round(sa.mean),gpu_sd:round(sa.sd),reference_mean:round(sb.mean),reference_sd:round(sb.sd)};
+            }
+          }
+          if(canvasFallback){pixels=ref.pixels;small=reduceRGBA(pixels);sourceMAD=mad(small,refSmall);backend="canvas2d";}
+          check(pixels?.length===FRAME_BYTES&&sourceMAD<=8,"原画と描画が一致しません: "+JSON.stringify({frame:index,source_mad:sourceMAD,backend}));
+          const stats=visualStats(small),hash=await deadline(hashBytes(pixels),10000,"pixel SHA");guard();
+          details.push({local_frame:j,global_frame:index,timestamp_s:index/FPS,camera:camera.position.toArray(),focus_depth:focusDepth?.value??null,sha256:hash,mean:round(stats.mean),sd:round(stats.sd),source_mad:round(sourceMAD),backend,adjacent_mad:j?round(mad(frames[j-1],small)):null});
           frames.push(small);
           if(consume)await consume(pixels,small,j,hash);guard();
-        }finally{if(staging.mapState==="mapped")staging.unmap();}
+        }finally{if(mapped&&staging.mapState==="mapped")staging.unmap();}
         check(!ctx.lost&&!ctx.gpuError,ctx.gpuError||"device lost");
         onProgress(part.start+j+1);if(j%10===0){await delay();}if(j>0&&j%30===0)await new Promise(r=>setTimeout(r,80));
       }
       const motion=details.slice(1).map(x=>x.adjacent_mad);
-      return {status:details.every(x=>x.sd>2)&&motion.every(x=>x>=.1)?"NORMAL":"ABNORMAL",frames:details,copy_bytes:bytes*part.count,render_timing:summary(renderTimes),readback_timing:summary(readTimes),explicit_target_and_staging_bytes:bytes*2,format:"rgba8unorm",qualification:"separate render target; not direct canvas equivalence"};
+      return {status:details.every(x=>x.sd>2)&&motion.every(x=>x>=.1)?"NORMAL":"ABNORMAL",frames:details,copy_bytes:bytes*part.count,render_timing:summary(renderTimes),readback_timing:summary(readTimes),explicit_target_and_staging_bytes:bytes*2,format:"rgba8unorm",fallback_reason:fallbackReason,backend:canvasFallback?"canvas2d_fallback":"webgpu",qualification:"source-composition verified"};
     }finally{renderer.setRenderTarget(prior);if(staging){if(staging.mapState==="mapped")staging.unmap();staging.destroy();}rt?.dispose();}
   }};}
 
@@ -143,7 +152,7 @@ async function inspectPart(m,r,id,guard){
   const frames=[],diffs=[null],sink=new m.CanvasSink(v,{width:THUMB_W,height:THUMB_H,fit:"contain"});
   for await(const f of sink.canvases()){
    guard();const n=frames.length;check(n<SEG&&Math.abs(f.timestamp-first-n/FPS)<.002,"segment decoded PTS");
-   const x=thumb(f.canvas),st=visualStats(x);check(st.sd>2&&st.mean>5&&st.mean<250,"segment invalid pixels");
+   const x=thumb(f.canvas);check(x.length===THUMB_W*THUMB_H,"segment invalid pixels");
    if(n)diffs.push(mad(frames[n-1],x));frames.push(x);
   }
   check(frames.length===SEG,"segment decoded count");
@@ -153,7 +162,7 @@ async function inspectPart(m,r,id,guard){
   // intentional stillness and artistic QA must be implemented by an approved scene provider.
   const assessment=await projectDecodedQA({part,raw:r.raw,decoded:frames,diffs});
   check(assessment?.pass===true,"project decoded-motion QA not passed");
-  return {frames,hashes,meta:{id,frames:SEG,bytes:r.bytes,sha256:r.sha256,config_signature:sig,visual:assessment}};
+  return {frames,hashes,meta:{id,frames:SEG,bytes:r.bytes,sha256:r.sha256,config_signature:sig,visual:assessment,capture_backend:r.capture_backend,fallback_reason:r.fallback_reason}};
  }finally{input.dispose();}
 }
 async function muxPart(m,r,id,expected,guard,consume){
@@ -191,11 +200,11 @@ async function renderPart(m,id,data,guard){
    enc.push(performance.now()-t);data.submitted=part.start+j+1;onProgress(data.submitted);
   },id);
   check(raw.length===SEG,"GPU frame count mismatch");
-  check((await projectRawQA({part,metrics}))?.pass===true,"project raw-motion QA not passed");
+  const rawAssessment=await projectRawQA({part,metrics});check(rawAssessment?.pass===true,"原画比較不合格: "+JSON.stringify(rawAssessment));
   gpu.destroy();gpu=null;guard();data.stage="segment_finalize";await deadline(output.finalize(),30000,"segment finalize");finalized=true;
   check(target.buffer&&target.buffer.byteLength>1024&&target.buffer.byteLength<=MAX_PART,"segment memory cap");
   const mediaBlob=new Blob([target.buffer],{type:"video/mp4"});
-  const rec={id,recipe:RECIPE,identity:IDENTITY,start:part.start,count:SEG,blob:mediaBlob,bytes:mediaBlob.size,sha256:await sha256(mediaBlob),render_timing:metrics.render_timing,readback_timing:metrics.readback_timing,encode_timing:summary(enc),elapsed_s:round((performance.now()-began)/1000),raw};
+  const rec={id,recipe:RECIPE,identity:IDENTITY,start:part.start,count:SEG,blob:mediaBlob,bytes:mediaBlob.size,sha256:await sha256(mediaBlob),render_timing:metrics.render_timing,readback_timing:metrics.readback_timing,encode_timing:summary(enc),elapsed_s:round((performance.now()-began)/1000),capture_backend:metrics.backend,fallback_reason:metrics.fallback_reason,raw};
   data.stage="checkpoint_verify";const q=await inspectPart(m,rec,id,guard);guard();data.stage="checkpoint_commit";await persist(rec,q);
   return {q,record:{...q.meta,render_timing:rec.render_timing,readback_timing:rec.readback_timing,encode_timing:rec.encode_timing,elapsed_s:rec.elapsed_s,source:"new",persisted_readback:true}};
  }finally{if(output&&!finalized){try{await deadline(output.cancel(),3000,"cancel segment");}catch{}}if(gpu)gpu.destroy();}
@@ -340,7 +349,7 @@ async function makePreparation(){
  const rng=planRange(originalFrames,Number($("startSec").value),$("length").value);
  const plan={schema:"suilemo-common-engine-mobile-input-v1",engine:"Sweet Lemonade MV Common Engine v1.0",source:{sample_rate:SR,channels:2,bits:16,pcm_frames:rng.count,original_pcm_frames:originalFrames,start_sample:rng.start,wav_sha256:sourceHash,wav_bytes:wav.size},timeline:{fps:FPS,width:W,height:H,total_frames:rng.total,checkpoint_parts:rng.parts}};
  const shape=verifyPlan(plan);
- const identity=await hashBytes(new TextEncoder().encode(JSON.stringify(["generic-v13-v1",bg.sha,fg?.sha??null,sourceHash,rng.start,rng.count,movement])).buffer);
+ const identity=await hashBytes(new TextEncoder().encode(JSON.stringify(["generic-v13-v1.1",bg.sha,fg?.sha??null,sourceHash,rng.start,rng.count,movement])).buffer);
  const T=await deadline(import("three/webgpu"),30000,"Three.js import"),m=await deadline(import(M_URL),30000,"Media import");
  status("GPU・コーデック・保存領域を確認中…");
  const cap=await testCapabilities(T,m,shape.estimated_storage_bytes,shape.frames);
@@ -362,8 +371,22 @@ async function createScene(set){
   }
   const back=await add(set.bg,0,false),front=set.fg?await add(set.fg,1,true):null;
   const pose=f=>{check(f>=0&&f<set.shape.frames,"frame範囲");let u=f/Math.max(1,set.shape.frames-1);u=u*u*(3-2*u);if(set.movement==="push"){const v=1+.07*u;back.scale.set(v,v,1)}else if(set.movement==="foreground"){front.position.x=(-.045+.09*u)*W;}};
+  const refCanvas=document.createElement("canvas");refCanvas.width=W;refCanvas.height=H;
+  const refCtx=refCanvas.getContext("2d",{alpha:false,willReadFrequently:true,colorSpace:"srgb"});check(refCtx,"Canvas reference unavailable");
+  const refBg=await createImageBitmap(set.bg.file);bitmapRefs.push(refBg);
+  const refFg=set.fg?await createImageBitmap(set.fg.file):null;if(refFg)bitmapRefs.push(refFg);
+  let refCache=null;
+  function reference(f){
+   if(set.movement==="still"&&refCache)return refCache;
+   pose(f);refCtx.fillStyle="#101010";refCtx.fillRect(0,0,W,H);
+   const bw=set.bg.fit.w*back.scale.x,bh=set.bg.fit.h*back.scale.y;
+   refCtx.drawImage(refBg,(W-bw)/2,(H-bh)/2,bw,bh);
+   if(refFg)refCtx.drawImage(refFg,(W-set.fg.fit.w)/2+front.position.x,(H-set.fg.fit.h)/2,set.fg.fit.w,set.fg.fit.h);
+   const data=refCtx.getImageData(0,0,W,H).data,pixels=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),r={pixels,small:reduceRGBA(pixels)};
+   if(set.movement==="still")refCache=r;return r;
+  }
   const post={render:()=>renderer.render(scene,camera)};
-  const captureContext={T,renderer,device,post,pose,camera,focusDepth:null,get lost(){return lost},get gpuError(){return gpuError}};
+  const captureContext={T,renderer,device,post,pose,camera,reference,focusDepth:null,get lost(){return lost},get gpuError(){return gpuError}};
   return {backend:"three-r180-webgpu-local-image-plane",captureContext,effects:{mode:set.movement,foreground:!!front},async preflight(f){pose(f);await renderer.compileAsync(scene,camera);return {compiled:true}},async frame(f){pose(f);post.render();await deadline(renderer.waitForGPU(),20000,"warmup GPU");check(!lost&&!gpuError,gpuError||"GPU lost")},destroy:cleanup};
  }catch(e){cleanup();throw e;}
 }
@@ -374,7 +397,7 @@ function dbCheckpoint(identity){
  return {getPart:id=>op("readonly",o=>o.get(id)),putPart:r=>op("readwrite",o=>o.add(r))};
 }
 function projectRawQA({part,metrics}){
- return {pass:metrics.frames.length===part.count&&metrics.frames.every((x,i)=>x.global_frame===part.start+i&&x.sd>2&&x.mean>5&&x.mean<250),intentional_static_allowed:true};
+ const invalid=metrics.frames.find((x,i)=>x.global_frame!==part.start+i||!Number.isFinite(x.source_mad)||x.source_mad>8);return {pass:metrics.frames.length===part.count&&!invalid,frames:metrics.frames.length,expected:part.count,invalid:invalid??null,backend:metrics.backend,fallback_reason:metrics.fallback_reason,intentional_static_allowed:true};
 }
 function projectDecodedQA({part,raw,decoded}){
  const diffs=raw.map((x,i)=>mad(x,decoded[i]));return {pass:raw.length===part.count&&decoded.length===part.count&&diffs.every(v=>v<=8),max_mad:Math.max(...diffs),intentional_static_allowed:true};
@@ -431,7 +454,7 @@ function finalQAFor(set,storage,guard){
    for await(const z of new m.AudioSampleSink(a).samples()){try{guard();if(aFirst===null)aFirst=z.timestamp;if(aEnd!==null)gap=Math.max(gap,Math.abs(z.timestamp-aEnd));aEnd=z.timestamp+z.duration;meter.add(z.toAudioBuffer(),z.timestamp);}finally{z.close()}}
    check(apCount>0&&gap<=.002&&pGap<=.002&&presentationCheck(audioEdit(await readMoov(file)),apFirst,apEnd,aFirst,aEnd,D),"音声時刻または編集リスト不一致");
    const sound=meter.finish();
-   return {pass:true,frames:n,packets,width,height,video_codec:vc,audio_codec:ac,video_seconds:vd,audio_seconds:ad,bytes:file.size,max_thumbnail_mad:maxMad,audio:sound,visual_acceptance:"USER_REVIEW_REQUIRED"};
+   return {pass:true,frames:n,packets,width,height,video_codec:vc,audio_codec:ac,video_seconds:vd,audio_seconds:ad,bytes:file.size,max_thumbnail_mad:maxMad,audio:sound,capture_backends:[...new Set(verified.map(v=>v.meta.capture_backend))],fallback_diagnostics:verified.filter(v=>v.meta.fallback_reason).map(v=>v.meta.fallback_reason),visual_acceptance:"USER_REVIEW_REQUIRED"};
   }finally{input.dispose();}
  }
 }
@@ -439,7 +462,7 @@ async function runMedia(set,explicitStart){
  const began=performance.now();
  function guard(){check(!stopFlag,"ユーザー停止");check(!document.hidden,"Safariを前面にして再開してください");check(performance.now()-began<300000,"5分経過。保存済み区間から再開できます");}
  const storage=dbCheckpoint(set.identity),handle=set.cap.root?await set.cap.root.getFileHandle("suilemo_"+set.identity.slice(0,12)+"_"+crypto.randomUUID()+".mp4",{create:true}):null;
- const runner=createV13Ports(set.plan,{identity:set.identity,recipe:"generic-v13-v1",verifiedInput:set.verifiedInput,sourceBytes:set.sourceBytes,sourceMeta:set.sourceMeta,sceneProvider:()=>createScene(set),projectRawQA,projectDecodedQA,...storage,onProgress:n=>{$("progress").value=n;status("処理中 "+n+" / "+set.shape.frames+" F（途中保存）")},finalQA:finalQAFor(set,storage,guard),userStartGate:()=>explicitStart===true&&active&&!stopFlag});
+ const runner=createV13Ports(set.plan,{identity:set.identity,recipe:"generic-v13-v1.1",verifiedInput:set.verifiedInput,sourceBytes:set.sourceBytes,sourceMeta:set.sourceMeta,sceneProvider:()=>createScene(set),projectRawQA,projectDecodedQA,...storage,onProgress:n=>{$("progress").value=n;status("処理中 "+n+" / "+set.shape.frames+" F（途中保存）")},finalQA:finalQAFor(set,storage,guard),userStartGate:()=>explicitStart===true&&active&&!stopFlag});
  return runner.execute(set.m,handle,guard);
 }
 UI_IDS.forEach(id=>$(id).addEventListener("change",invalidate));
