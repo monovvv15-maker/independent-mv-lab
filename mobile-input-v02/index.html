@@ -1,0 +1,83 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>スイレモ｜iPhone制作 入力確認</title><style>body{font:16px system-ui;margin:20px;line-height:1.55;color:#182338;background:#f7f8fc}main{max-width:660px;margin:auto}section{padding:18px;margin:15px 0;background:white;border-radius:14px;border:1px solid #d8deec}button{display:block;width:100%;min-height:48px;padding:12px;border:0;border-radius:9px;background:#245aa8;color:white;font:inherit;font-weight:700;margin:14px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.hold{color:#922d35;border-left:4px solid #c75260;padding-left:10px}input{width:100%}h1{font-size:1.45rem}</style><main><h1>🍋 iPhone制作｜入力確認</h1><p>V05.4の制作資料と既存V13の音源検査をつなぐ準備版。原画照合と末尾フレーム・音源検査だけを行います。映像は生成しません。</p><section><label>作品設定JSON<input id="recipe" type="file" accept=".json,application/json"></label><p><label>原曲WAV<input id="wav" type="file" accept=".wav,audio/wav"></label></p><p><label>参照画（任意・複数）<input id="refs" type="file" multiple accept="image/png"></label></p><button id="start">入力を確認（動画なし）</button><p class="hold" id="state">まだ検査していません。生成はHOLD。</p><pre id="report"></pre></section><section><p>V13のGPU起動は既存の実機検査結果を引き継ぎます。本ページでは描画・保存・アップロードを行いません。</p></section></main><script>"use strict";
+// Non-rendering input adapter. Reuses V13 parseWav verbatim (except expected frame argument supplied per recipe).
+const SR=48000;
+const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+function parseWav(bytes,expectedFrames=11982720){const d=new DataView(bytes),four=p=>String.fromCharCode(...new Uint8Array(bytes,p,4)),u=p=>d.getUint32(p,true);check(bytes.byteLength>=44&&four(0)==="RIFF"&&four(8)==="WAVE"&&u(4)+8===bytes.byteLength,"RIFF header");let fmt=null,data=null;
+ for(let p=12;p<bytes.byteLength;){check(p+8<=bytes.byteLength,"truncated WAV chunk");const type=four(p),size=u(p+4),start=p+8,end=start+size;check(end+(size&1)<=bytes.byteLength,"WAV chunk bounds");if(type==="fmt "){check(!fmt&&size>=16,"WAV fmt");fmt={format:d.getUint16(start,true),channels:d.getUint16(start+2,true),rate:u(start+4),byteRate:u(start+8),align:d.getUint16(start+12,true),bits:d.getUint16(start+14,true)};}if(type==="data"){check(!data,"duplicate WAV data");data={start,size};}p=end+(size&1);}
+ check(fmt&&data&&fmt.format===1&&fmt.channels===2&&fmt.rate===SR&&fmt.byteRate===SR*4&&fmt.align===4&&fmt.bits===16&&data.size===expectedFrames*4,"WAV PCM format/count");return {...fmt,frames:data.size/4,offset:data.start};
+}
+const sha256=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),n=>n.toString(16).padStart(2,"0")).join("");
+const hashOK=s=>typeof s==="string"&&/^[0-9a-f]{64}$/.test(s);
+function coverage(rows,total,a,b){
+ check(Array.isArray(rows)&&rows.length>0,"区間なし");let prev=0;
+ for(const r of rows){check(Number.isInteger(r[a])&&Number.isInteger(r[b])&&r[a]===prev&&r[b]>prev&&r[b]<=total,"区間に欠落または重複");prev=r[b];}
+ check(prev===total,"全編未接続");
+}
+function validateRecipe(r){
+ check(r?.schema==="suilemo-common-engine-mobile-input-v1"&&r.engine==="Sweet Lemonade MV Common Engine v1.0","入力形式不一致");
+ const x=r.source,t=r.timeline,p=r.production;
+ check(p?.generation_authorized===false&&p?.scene_ready===false&&p?.status==="HOLD","生成HOLDを維持できません");
+ check(x&&["package_sha256","wav_sha256","sync_sha256","direction_sha256"].every(k=>hashOK(x[k])),"素材SHA不足");
+ check(x.channels===2&&x.bits===16&&x.sample_rate===SR&&Number.isSafeInteger(x.pcm_frames)&&x.pcm_frames>0&&Number.isSafeInteger(x.wav_bytes)&&x.wav_bytes>44,"音源形式不一致");
+ check(t.fps===30&&t.width===1920&&t.height===1080&&Math.abs(t.source_duration_s-x.pcm_frames/SR)<1e-6&&t.total_frames===Math.ceil(x.pcm_frames/SR*30-1e-9),"時間軸不一致");
+ coverage(t.scenes,t.total_frames,"start_frame","end_frame_exclusive");
+ check(t.scenes.every(s=>s.asset_status==="UNBOUND_HOLD"),"原画の承認を推測しない");
+ coverage(t.checkpoint_parts,t.total_frames,"start_frame","end_frame_exclusive");
+ check(t.checkpoint_parts.every((s,i)=>s.id===i&&s.start_frame===i*180&&s.end_frame_exclusive===Math.min((i+1)*180,t.total_frames)),"分割単位不一致");
+ check(Array.isArray(t.cues)&&t.cues.every(c=>Number.isInteger(c.id)&&Number.isFinite(c.start_s)&&Number.isFinite(c.end_s)&&0<=c.start_s&&c.start_s<c.end_s&&c.end_s<=t.source_duration_s),"歌詞キュー不一致");
+ return r;
+}
+async function verifyMobileInput(recipe,bytes){
+ const r=validateRecipe(recipe);const x=r.source,t=r.timeline;
+ check(bytes.byteLength===x.wav_bytes,"原曲WAVのファイルサイズ不一致");
+ check(await sha256(bytes)===x.wav_sha256,"原曲WAVのSHA不一致");
+ const pcm=parseWav(bytes,x.pcm_frames);
+ return {status:"INPUT_PASS_PRODUCTION_HOLD",project:r.title,source_wav_verified:true,pcm_frames:pcm.frames,duration_s:t.source_duration_s,video_frames:t.total_frames,scenes:t.scenes.length,cues:t.cues.length,checkpoint_plan:t.checkpoint_parts.length,tail_frames:t.checkpoint_parts.at(-1).end_frame_exclusive-t.checkpoint_parts.at(-1).start_frame,backend:r.backend,generation_authorized:false,scene_ready:false,image_rendered:false,video_generated:false,reasons:r.production.reasons};
+}
+if(typeof module!=="undefined")module.exports={validateRecipe,verifyMobileInput};
+
+"use strict";
+// V13 exact PCM slicing function. This module only verifies inputs / timing; does not output audio, render or invoke encoders.
+function slicePCM(bytes,meta,start,count){check(start>=0&&count>0&&start+count<=meta.frames,"PCM slice bounds");const d=new DataView(bytes,meta.offset+start*4,count*4),a=[new Float32Array(count),new Float32Array(count)];for(let k=0;k<count;k++)for(let c=0;c<2;c++)a[c][k]=d.getInt16(4*k+2*c,true)/32768;return a;}
+function verifyRuntimeContract(r){
+ validateRecipe(r);
+ const x=r.source,t=r.timeline,c=r.runtime_contract;
+ check(c?.compatible_for_execution===false&&c.generation_authorized===false&&c.existing_renderer_fixed_scope.frames===900,"固定V13の生成を許可できません");
+ check(Array.isArray(r.reference_assets)&&r.reference_assets.length>0&&r.reference_assets.every(a=>a.role==="REFERENCE_ONLY"&&hashOK(a.sha256)&&Number.isInteger(a.width)&&a.width>0&&Number.isInteger(a.height)&&a.height>0&&Number.isSafeInteger(a.bytes)&&a.bytes>0),"参照原画の情報不正");
+ check(new Set(r.reference_assets.map(a=>a.id)).size===r.reference_assets.length,"原画ID重複");
+ check(r.viewpoint_slots?.length===5&&r.viewpoint_slots.every(a=>a.required_art==="UNBOUND_HOLD"),"制作原画を未承認のまま接続できません");
+ const framePlan=t.checkpoint_parts.map(p=>{
+  const a=p.start_frame,b=p.end_frame_exclusive;return {id:p.id,start_frame:a,count:b-a,start_s:a/t.fps,end_s:b/t.fps};
+ });
+ const pcmPlan=Array.from({length:Math.ceil(x.pcm_frames/SR)},(_,i)=>({start:i*SR,count:Math.min(SR,x.pcm_frames-i*SR)}));
+ check(pcmPlan.reduce((n,p)=>n+p.count,0)===x.pcm_frames,"PCM coverage");
+ check(framePlan.reduce((n,p)=>n+p.count,0)===t.total_frames,"frame coverage");
+ return {framePlan,pcmPlan,reference_count:r.reference_assets.length,unbound_viewpoints:r.viewpoint_slots.length,production_ready:false};
+}
+async function verifyReferenceFiles(r,files){
+ const x=verifyRuntimeContract(r), refs=r.reference_assets;
+ const found=new Set();
+ for(const f of files){
+  const a=refs.find(a=>a.name===f.name);
+  check(a&&!found.has(a.id),"未知または重複の参照画: "+f.name);
+  check(f.size===a.bytes,"参照画ファイルサイズ不一致");
+  check(await sha256(await f.arrayBuffer())===a.sha256,"参照画SHA不一致: "+f.name);
+  found.add(a.id);
+ }
+ return {matched:found.size,expected:refs.length,unbound_viewpoints:x.unbound_viewpoints,status:found.size===refs.length?"REFERENCE_ONLY_PASS":"REFERENCE_SELECTION_PARTIAL"};
+}
+async function verifyInputsV2(r,bytes,files=[]){
+ const report=await verifyMobileInput(r,bytes), p=verifyRuntimeContract(r);
+ const meta=parseWav(bytes,r.source.pcm_frames),last=p.pcmPlan.at(-1),tail=slicePCM(bytes,meta,last.start,last.count);
+ check(tail.length===2&&tail[0].length===last.count&&tail[1].length===last.count,"V13尾部PCM");
+ const firstPart=p.framePlan[0],lastPart=p.framePlan.at(-1);
+ return {...report,reference:await verifyReferenceFiles(r,files),frame_ranges:{first:firstPart,last:lastPart,total:p.framePlan.length},pcm_ranges:{blocks:p.pcmPlan.length,last_samples:last.count,source_samples:r.source.pcm_frames},renderer_scope:"V13_FIXED_30S_INCOMPATIBLE_HOLD",generation_authorized:false,scene_ready:false,video_generated:false};
+}
+
+document.getElementById("start").addEventListener("click",async()=>{
+ const b=document.getElementById("start"),state=document.getElementById("state"),out=document.getElementById("report");b.disabled=true;state.textContent="確認中…";out.textContent="";
+ try{const j=document.getElementById("recipe").files[0],w=document.getElementById("wav").files[0];check(j&&w,"作品設定JSONと原曲WAVを選択してください");const result=await verifyInputsV2(JSON.parse(await j.text()),await w.arrayBuffer(),Array.from(document.getElementById("refs").files));state.textContent="入力OK・参照画は参考のみ・映像制作HOLD";out.textContent=JSON.stringify(result,null,2);}
+ catch(e){state.textContent="BLOCK";out.textContent=String(e.message||e);}
+ finally{b.disabled=false;}
+});
+</script></html>
