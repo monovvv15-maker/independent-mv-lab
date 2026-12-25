@@ -3,7 +3,7 @@
 <title>🟡 既存骨格 WebGPU 非生成確認</title>
 <style>body{font:16px system-ui;color:#19253a;margin:16px;background:#f5f7fc;line-height:1.55}main{max-width:580px;margin:auto}section{background:white;border:1px solid #dce3ee;border-radius:15px;padding:16px;margin:14px 0}h1{font-size:1.4rem;margin-bottom:5px}input,select,button,a.save{width:100%;box-sizing:border-box;font:inherit;min-height:40px}input[type=number],select{border:1px solid #b8c2d1;border-radius:8px;padding:8px}button,a.save{display:block;background:#225eac;color:white;border:0;border-radius:10px;padding:12px;text-align:center;text-decoration:none;font-weight:700;margin-top:12px}button:disabled{opacity:.45}button.stop{background:#a33442}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}video,progress{width:100%}small{display:block;color:#47556b}.notice{border-left:4px solid #225eac;padding-left:10px}[hidden]{display:none!important}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
-</head><body><main><h1>🟡 既存3DモデルのWebGPU接続</h1><section><p>GLBはiPhone内で読み込みます。画像・動画は生成しません。モデルをサーバーへ送信する機能なし。</p><input id="file" type="file" accept=".glb,model/gltf-binary"><button id="check">非生成GPU接続確認</button><pre id="report">未確認</pre></section></main><script type="module">
+</head><body><main><h1>🟡 既存3DモデルのWebGPU接続</h1><section><p>GLBはiPhone内で読み込みます。既存の歩行データをiPhone内で表示する確認ページ。モデルをサーバーへ送信せず、動画保存・AI生成は行いません。</p><input id="file" type="file" accept=".glb,model/gltf-binary"><button id="check">非生成GPU接続確認</button><button id="preview">歩行プレビュー（2秒）</button><button id="stopPreview" hidden>停止・GPUを解放</button><canvas id="view" aria-label="🟡の全身歩行プレビュー" style="width:100%;max-width:100%;aspect-ratio:16/9;background:#242c39" hidden></canvas><p id="viewNote">固定カメラ・60フレーム・960×540。MP4保存は行いません。</p><pre id="report">未確認</pre></section></main><script type="module">
 const check=(x,msg)=>{if(!x)throw Error(msg)};
 const deadline=(promise,ms,msg)=>{let t;return Promise.race([promise,new Promise((_,rej)=>{t=setTimeout(()=>rej(Error(msg+" timeout")),ms)})]).finally(()=>clearTimeout(t));};
 async function initGPU(T,canvas){
@@ -69,4 +69,53 @@ document.getElementById("check").addEventListener("click",async e=>{
  }catch(err){result.textContent=JSON.stringify({status:"STOP_OR_BLOCK",error:String(err.message||err),drawn_frames:0,mp4_generated:false},null,2);}
  finally{scene?.destroy();btn.disabled=false;}
 });
+
+let activePreview=null, previewBusy=false, previewCancelled=false;
+const get=id=>document.getElementById(id);
+function releasePreview(){if(activePreview){activePreview.destroy();activePreview=null;}get("stopPreview").hidden=true;}
+get("check").addEventListener("click",()=>{if(!previewBusy)releasePreview();});
+get("file").addEventListener("change",()=>{if(!previewBusy)releasePreview();get("view").hidden=true;});
+get("stopPreview").addEventListener("click",()=>{if(previewBusy){previewCancelled=true;}else{releasePreview();}});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){if(previewBusy)previewCancelled=true;else releasePreview();}});
+const nextPaint=()=>new Promise(resolve=>setTimeout(resolve,0));
+get("preview").addEventListener("click",async e=>{
+ if(!e.isTrusted||previewBusy||get("check").disabled)return;
+ previewBusy=true;previewCancelled=false;releasePreview();
+ const btn=e.currentTarget,canvas=get("view"),note=get("viewNote");
+ btn.disabled=true;get("check").disabled=true;get("file").disabled=true;get("stopPreview").hidden=false;canvas.hidden=false;
+ let drawn=0,digest="",start=0,frameTimes=[],completed=false,scene=null;
+ try{
+  const file=get("file").files[0];check(file&&file.size===16910040,"指定のGLB（16.9MB）を選択してください");
+  const bytes=await file.arrayBuffer();digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+  check(digest==="b06e02968a6310aebe370f3bb39509c27b78135a2344df7724ab29c2677e3524","指定の既存GLBとSHAが一致しません");
+  check(navigator.gpu,"WebGPU未対応");
+  result.textContent="モデルとGPUを準備中…";
+  const T=await import("three/webgpu"),{GLTFLoader}=await import("three/addons/loaders/GLTFLoader.js");
+  scene=await createYellowScene({T,GLTFLoader,bytes,canvas,allowView:true});
+  activePreview=scene;
+  scene.captureContext.renderer.setSize(960,540,false);
+  await scene.preflight();
+  result.textContent="60フレーム描画中…";start=performance.now();
+  for(let f=0;f<60;f++){
+   check(!previewCancelled&&!document.hidden,"プレビューを停止しました");
+   const due=start+f*1000/30,delay=Math.max(0,due-performance.now());
+   if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+   check(!previewCancelled&&!document.hidden,"プレビューを停止しました");
+   const before=performance.now();await scene.frame(f);const after=performance.now();
+   frameTimes.push(after-before);drawn++;
+   note.textContent=drawn+"/60F｜固定カメラ｜MP4は作成しません";
+   await nextPaint();
+  }
+  const elapsed=performance.now()-start,sorted=[...frameTimes].sort((a,b)=>a-b);
+  completed=true;
+  result.textContent=JSON.stringify({status:"DEVICE_DRAWN_60F",drawn_frames:drawn,source_frames:60,source_duration_seconds:2,actual_elapsed_seconds:+(elapsed/1000).toFixed(3),effective_fps:+(drawn/(elapsed/1000)).toFixed(2),gpu_frame_median_ms:+sorted[29].toFixed(2),gpu_frame_p95_ms:+sorted[56].toFixed(2),resolution:[960,540],camera:"fixed perspective",bones:22,sha256:digest,mp4_generated:false},null,2);
+  note.textContent="60F描画完了。見た目・歩き方を確認してください。";
+ }catch(err){result.textContent=JSON.stringify({status:"STOP_OR_BLOCK",error:String(err.message||err),drawn_frames:drawn,mp4_generated:false,sha256:digest||null},null,2);releasePreview();}
+ finally{
+  if(!completed&&scene&&activePreview!==scene){/* already released */}
+  previewBusy=false;btn.disabled=false;get("check").disabled=false;get("file").disabled=false;
+  if(completed&&previewCancelled)releasePreview();
+ }
+});
+
 </script></body></html>
