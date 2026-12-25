@@ -1,0 +1,72 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net; img-src blob:; media-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>🟡 既存骨格 WebGPU 非生成確認</title>
+<style>body{font:16px system-ui;color:#19253a;margin:16px;background:#f5f7fc;line-height:1.55}main{max-width:580px;margin:auto}section{background:white;border:1px solid #dce3ee;border-radius:15px;padding:16px;margin:14px 0}h1{font-size:1.4rem;margin-bottom:5px}input,select,button,a.save{width:100%;box-sizing:border-box;font:inherit;min-height:40px}input[type=number],select{border:1px solid #b8c2d1;border-radius:8px;padding:8px}button,a.save{display:block;background:#225eac;color:white;border:0;border-radius:10px;padding:12px;text-align:center;text-decoration:none;font-weight:700;margin-top:12px}button:disabled{opacity:.45}button.stop{background:#a33442}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}video,progress{width:100%}small{display:block;color:#47556b}.notice{border-left:4px solid #225eac;padding-left:10px}[hidden]{display:none!important}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+</head><body><main><h1>🟡 既存3DモデルのWebGPU接続</h1><section><p>GLBはiPhone内で読み込みます。画像・動画は生成しません。モデルをサーバーへ送信する機能なし。</p><input id="file" type="file" accept=".glb,model/gltf-binary"><button id="check">非生成GPU接続確認</button><pre id="report">未確認</pre></section></main><script type="module">
+const check=(x,msg)=>{if(!x)throw Error(msg)};
+const deadline=(promise,ms,msg)=>{let t;return Promise.race([promise,new Promise((_,rej)=>{t=setTimeout(()=>rej(Error(msg+" timeout")),ms)})]).finally(()=>clearTimeout(t));};
+async function initGPU(T,canvas){
+ const renderer=new T.WebGPURenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
+ try{
+  renderer.setPixelRatio(1); renderer.setSize(1,1,false);renderer.toneMapping=T.NoToneMapping;renderer.outputColorSpace=T.SRGBColorSpace;
+  await deadline(renderer.init(),20000,"WebGPU init");
+  check(renderer.backend?.isWebGPUBackend===true&&renderer.backend.device,"WebGPU以外の代替は禁止");
+  return renderer;
+ }catch(e){renderer.dispose();throw e;}
+}
+// New sceneProvider over existing V13 WebGPU capture contract.
+// No encoder or recording is triggered here. GLB stays in the local browser.
+async function createYellowScene({T, GLTFLoader, bytes, canvas, allowView=false}) {
+ const renderer = await initGPU(T,canvas);
+ const device=renderer.backend.device; let lost=false,gpuError='',destroyed=false;
+ device.lost.then(()=>{lost=true});
+ const err=e=>{gpuError=e.error?.message||"GPU error"};
+ device.addEventListener("uncapturederror",err);
+ const scene=new T.Scene(); scene.background=new T.Color(0x242c39);
+ let gltf,skinned,mixer,action,ground;
+ const cleanup=()=>{if(destroyed)return;destroyed=true;device.removeEventListener("uncapturederror",err);mixer?.stopAllAction();if(gltf)mixer?.uncacheRoot(gltf.scene);scene.traverse(o=>{if(o.isMesh){o.geometry?.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material])m?.dispose();}});scene.clear();renderer.dispose();device.destroy();};
+ try {
+  gltf=await deadline(new GLTFLoader().parseAsync(bytes,""),30000,"local GLB read");
+  const skins=[];gltf.scene.traverse(o=>{if(o.isSkinnedMesh)skins.push(o);});
+  check(skins.length===1&&skins[0].skeleton.bones.length===22,"22骨格の一致失敗");
+  skinned=skins[0];
+  check(skinned.geometry.getAttribute("color")&&skinned.geometry.getAttribute("skinIndex")&&skinned.geometry.getAttribute("skinWeight"),"衣装色または骨格属性なし");
+  check(gltf.animations.length===1&&Math.abs(gltf.animations[0].duration-59/30)<.001,"60Fの動作不一致");
+  const positionCount=skinned.geometry.getAttribute("position").count;check(positionCount===186987,"頂点数不一致");
+  scene.add(gltf.scene);mixer=new T.AnimationMixer(gltf.scene);
+  action=mixer.clipAction(gltf.animations[0]);action.setLoop(T.LoopOnce,1);action.clampWhenFinished=true;action.play();
+  const bounds=new T.Box3().setFromObject(gltf.scene,true),center=bounds.getCenter(new T.Vector3()),size=bounds.getSize(new T.Vector3());const h=size.y;check(h>0.5&&h<2.5,"モデル単位を確認");
+  const camera=new T.PerspectiveCamera(34,16/9,.01,100);
+  camera.position.set(center.x+h*1.8,center.y+h*.12,center.z+h*2.4);camera.lookAt(center.x,center.y,center.z);
+  scene.add(new T.HemisphereLight(0xe8f2ff,0x45414d,2.1));
+  const key=new T.DirectionalLight(0xfff2e4,2.5);key.position.set(center.x+h*2,center.y+h*3,center.z+h*3);scene.add(key);
+  const fill=new T.DirectionalLight(0xc5dbff,1);fill.position.set(center.x-h*2,center.y+h,center.z-h*2);scene.add(fill);
+  ground=new T.Mesh(new T.PlaneGeometry(h*8,h*8),new T.MeshStandardMaterial({color:0x454b59,roughness:1}));ground.rotation.x=-Math.PI/2;ground.position.set(center.x,bounds.min.y-.002,center.z);scene.add(ground);
+  const pose=f=>{check(Number.isInteger(f)&&f>=0&&f<60,"範囲外フレーム");action.reset().play();mixer.setTime(f/30);scene.updateMatrixWorld(true);skinned.skeleton.update();};
+  const post={render:()=>{check(allowView,"非生成モード：描画は別承認");renderer.render(scene,camera);}};
+  const captureContext={T,renderer,device,post,pose,camera,focusDepth:null,get lost(){return lost},get gpuError(){return gpuError}};
+  function poseSignature(f){pose(f);return Array.from(skinned.skeleton.boneMatrices).map(v=>Math.round(v*100000)/100000).join(",");}
+  return {backend:"three-r180-webgpu-existing-glb-skin",captureContext,effects:{type:"real 22-bone animation, directional light, perspective camera"},async preflight(){
+    const a=poseSignature(0),b=poseSignature(29),c=poseSignature(59);
+    check(a!==b&&b!==c&&a!==c,"骨格行列のフレーム変化なし");
+    pose(0);await deadline(renderer.compileAsync(scene,camera),30000,"WebGPU shader compilation");check(!lost&&!gpuError,gpuError||"GPU lost");
+    return {status:"DEVICE_COMPILED_NON_RENDERING",bones:22,vertices:positionCount,frames:60,clip_seconds:gltf.animations[0].duration,skin_changes:true,drawn_frames:0,mp4_generated:false};
+   },async frame(f){pose(f);post.render();await deadline(renderer.waitForGPU(),20000,"GPU completion");check(!lost&&!gpuError,gpuError||"GPU lost")},destroy:cleanup};
+ }catch(e){cleanup();throw e}
+}
+
+const result=document.getElementById("report");
+document.getElementById("check").addEventListener("click",async e=>{
+ if(!e.isTrusted)return;const btn=e.currentTarget;btn.disabled=true;let scene=null;
+ try{const f=document.getElementById("file").files[0];check(f&&f.size<32*1024*1024,"GLBを選択してください");
+ const bytes=await f.arrayBuffer();const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+ check(digest==="b06e02968a6310aebe370f3bb39509c27b78135a2344df7724ab29c2677e3524","指定の既存GLBとSHAが一致しません");check(navigator.gpu,"WebGPU未対応");
+ result.textContent="WebGPUと既存モデルの接続を確認中…";
+ const T=await import("three/webgpu"),{GLTFLoader}=await import("three/addons/loaders/GLTFLoader.js");
+ const canvas=document.createElement("canvas");scene=await createYellowScene({T,GLTFLoader,bytes,canvas,allowView:false});
+ result.textContent=JSON.stringify({...await scene.preflight(),sha256:digest},null,2);
+ }catch(err){result.textContent=JSON.stringify({status:"STOP_OR_BLOCK",error:String(err.message||err),drawn_frames:0,mp4_generated:false},null,2);}
+ finally{scene?.destroy();btn.disabled=false;}
+});
+</script></body></html>
